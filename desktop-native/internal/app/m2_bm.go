@@ -64,6 +64,32 @@ var m2Bm struct {
 
 const m2BmCacheMax = 96
 
+// m2BmLatestMax bounds the block->seq map: forgetting a block only
+// means an older snapshot may render instead of being skipped.
+const m2BmLatestMax = 4 * m2BmCacheMax
+
+func m2BmRememberLatest(latest map[string]uint64, block string, seq uint64) {
+	if _, ok := latest[block]; !ok && len(latest) >= m2BmLatestMax {
+		for b := range latest {
+			delete(latest, b)
+			break
+		}
+	}
+	latest[block] = seq
+}
+
+// m2BmForgetLatest drops every block whose newest snapshot was e.
+func m2BmForgetLatest(latest map[string]uint64, e *m2BmEntry) {
+	if e == nil || !e.streaming || e.block == "" {
+		return
+	}
+	for b, seq := range latest {
+		if seq == e.seq {
+			delete(latest, b)
+		}
+	}
+}
+
 // m2BmErr is the last error of the engine, for tests.
 var m2BmErr error
 
@@ -133,7 +159,7 @@ func m2BmRequestFor(block, code string, streaming bool, wake func()) *m2BmEntry 
 				m2Bm.latest = map[string]uint64{}
 			}
 			if e.seq > m2Bm.latest[block] {
-				m2Bm.latest[block] = e.seq
+				m2BmRememberLatest(m2Bm.latest, block, e.seq)
 			}
 		}
 		select {
@@ -156,7 +182,7 @@ func m2BmRequestFor(block, code string, streaming bool, wake func()) *m2BmEntry 
 		if m2Bm.latest == nil {
 			m2Bm.latest = map[string]uint64{}
 		}
-		m2Bm.latest[block] = e.seq
+		m2BmRememberLatest(m2Bm.latest, block, e.seq)
 	}
 	if wake != nil {
 		e.wakes = append(e.wakes, wake)
@@ -170,6 +196,7 @@ func m2BmRequestFor(block, code string, streaming bool, wake func()) *m2BmEntry 
 			select {
 			case <-o.done:
 				delete(m2Bm.cache, old)
+				m2BmForgetLatest(m2Bm.latest, o)
 			default:
 				m2Bm.order = append(m2Bm.order, old) // still running: keep it
 			}

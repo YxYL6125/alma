@@ -245,6 +245,30 @@ func TestTernLineDiffEdges(t *testing.T) {
 	}
 }
 
+func TestTernM2BmLatestBounded(t *testing.T) {
+	latest := map[string]uint64{}
+	for i := range m2BmLatestMax + 20 {
+		m2BmRememberLatest(latest, fmt.Sprintf("block-%d", i), uint64(i+1))
+	}
+	if len(latest) > m2BmLatestMax {
+		t.Fatalf("latest has %d entries, want <= %d", len(latest), m2BmLatestMax)
+	}
+	before := len(latest)
+	var block string
+	for b := range latest {
+		block = b
+		break
+	}
+	m2BmRememberLatest(latest, block, 999999) // update in place
+	if len(latest) != before {
+		t.Fatalf("update changed size from %d to %d", before, len(latest))
+	}
+	m2BmForgetLatest(latest, &m2BmEntry{block: block, seq: 999999, streaming: true})
+	if _, ok := latest[block]; ok {
+		t.Fatal("forget left the evicted block behind")
+	}
+}
+
 func TestTernMermaidStreamingSupersedesStale(t *testing.T) {
 	base := "graph TD\n  A[Start] --> B[Build]\n"
 	code1 := base + "  B --> C[One]\n"
@@ -288,6 +312,40 @@ func TestTernMdBlockEvictionCleansAuxState(t *testing.T) {
 	}
 	if _, ok := msgMdBlocksLRU.get(mdBlockKey(lang, "code-0")); ok {
 		t.Fatal("LRU kept evicted block")
+	}
+}
+
+func TestMathGlyphCacheHitsDoNotDrift(t *testing.T) {
+	// Distinct formulas miss mathCache but reuse the same shaped glyph.
+	// A cache hit must start from the pristine glyph template: shifting a
+	// shared items slice would compound the axis offset every layout.
+	cases := []struct {
+		name string
+		tex  func(i int) string
+	}{
+		{"int", func(i int) string { return fmt.Sprintf(`\int x^{%d}\,dx`, i) }},
+		{"oint", func(i int) string { return fmt.Sprintf(`\oint y^{%d}\,dy`, i) }},
+		{"sum", func(i int) string { return fmt.Sprintf(`\sum_{k=1}^{%d} a_k`, i) }},
+		{"prod", func(i int) string { return fmt.Sprintf(`\prod_{k=1}^{%d} b_k`, i) }},
+		{"paren", func(i int) string { return fmt.Sprintf(`\left( c_{%d} \right)`, i) }},
+		{"bracket", func(i int) string { return fmt.Sprintf(`\left[ d_{%d} \right]`, i) }},
+	}
+	for _, c := range cases {
+		var first float32
+		for i := range 6 {
+			box, ok := mathLayout(c.tex(i), 15, true)
+			if !ok || box == nil || len(box.items) == 0 {
+				t.Fatalf("%s[%d]: layout failed", c.name, i)
+			}
+			y := box.items[0].y
+			if i == 0 {
+				first = y
+				continue
+			}
+			if y != first {
+				t.Fatalf("%s: glyph y drifted from %g to %g on layout %d", c.name, first, y, i)
+			}
+		}
 	}
 }
 
