@@ -1276,7 +1276,7 @@ func (f frosted) PaintMaterial(p *ui.Painter, box ui.Rect, radii [4]float32) {
 func frost(e ui.Element, blur bool, radius float32, tint ui.Color) {
 	tint = lightScrim(tint)
 	if blur {
-		e.Material(frosted{glass.Blur{Radius: radius}, tint})
+		e.Material(frosted{glass.Blur{Radius: glassFrostSigma(radius)}, tint}) // tern_glass.go: ui.glassFrost
 	} else {
 		e.Background(tint)
 	}

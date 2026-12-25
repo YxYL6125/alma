@@ -32,9 +32,22 @@ func VbMainVibrancy() mygo.Vibrancy {
 // retro theme (w3On) keeps its own opaque panes.
 var vbMica bool
 
-// vbMicaFill is fill, or its veil where the main window shows Mica.
+// vbGlass is whether the Tern-style glass material is active (tern_glass.go),
+// as View last found it: the palette's surface alphas are already set then,
+// and popover frost follows ui.glassFrost (vbFrost).
+var vbGlass bool
+
+// vbFrost is ui.glassFrost (0..1) as View last read it.
+var vbFrost = float32(glassDefaultFrost) / 100
+
+// vbMicaFill is fill, or its veil where the main window shows Mica. Under
+// the glass material the palette's alphas are already modulated, so the
+// fill is used as is.
 func vbMicaFill(fill ui.Color, veil float32) ui.Color {
 	if vbMica {
+		if vbGlass {
+			return fill
+		}
 		return fill.Alpha(veil)
 	}
 	return fill

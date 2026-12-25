@@ -20,6 +20,6 @@ func dnFrostFade(e ui.Element, v, radius float32, tint ui.Color) {
 	default:
 		t := tint
 		t.A = uint8(float32(t.A)*v + 0.5)
-		e.Material(frosted{glass.Blur{Radius: radius * v}, t})
+		e.Material(frosted{glass.Blur{Radius: glassFrostSigma(radius * v)}, t})
 	}
 }

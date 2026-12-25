@@ -127,9 +127,24 @@ func (a *App) View(c *ui.Context) {
 	n4Ctx.main = true
 	defer func() { n4Ctx.main = false }()
 	p := a.palette(c)
-	a.w8Tick(c, p)                   // w8_shell.go
-	a.w3Begin(p, a.win)              // w3_retro.go
+	a.w8Tick(c, p)      // w8_shell.go
+	a.w3Begin(p, a.win) // w3_retro.go
+	a.glassReduceTransparency = c.Preferences().ReduceTransparency
 	vbMica = c.Vibrancy() && !w3On() // vb_window.go: Mica behind the sidebar on Windows 11
+	// Tern glass (tern_glass.go): a translucent window material paints the
+	// root transparent so the blur behind shows through, and modulates the
+	// palette's surface alphas, keeping text and code opaque.
+	glassOn := a.glassOn(c)
+	vbGlass = glassOn
+	rootFill := vbMicaFill(p.Background, 0)
+	if glassOn {
+		cfg := a.windowAppearance()
+		vbFrost = cfg.Frost
+		rootFill = p.Background.Alpha(glassRootAlpha(cfg, p.Dark))
+		p = a.glassPalette(p)
+		c.Root().Background(ui.Transparent)
+	}
+	a.syncWindowAppearance()
 	// x2_codetheme.go: base46 code colours
 	a.x2ThemeSync(p)
 	a.uiSApply(c)
@@ -153,7 +168,7 @@ func (a *App) View(c *ui.Context) {
 	a.bpS().shown = false // bp_view.go sets it while the browser shows
 
 	uiFont, _ := a.uiSSetting("fontFamily").(string)
-	cgDocRootFont(ui.Box(c).Fill().Background(vbMicaFill(p.Background, 0)), uiSFontName(uiFont)).Children(func() { // cg_align.go
+	cgDocRootFont(ui.Box(c).Fill().Background(rootFill), uiSFontName(uiFont)).Children(func() { // cg_align.go
 		a.w3Root(c, p) // w3_retro.go: retro sidebar pane + title band
 		ui.Row(c).Fill().AlignItems(ui.Stretch).Children(func() {
 			a.sbLayer(c, p)

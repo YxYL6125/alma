@@ -375,6 +375,11 @@ type WindowOptions struct {
 	HideWindowButtons    bool
 	TrafficLightPosition *Point
 	Vibrancy             string
+	// BackgroundBlur blurs what is behind the window by radius DIPs
+	// (0..100; 0 is none). macOS calls CGSSetWindowBackgroundBlurRadius,
+	// which shapes the blur to the window's rounded corners; Windows 11
+	// enables DWM's acrylic backdrop, whose radius the system fixes.
+	BackgroundBlur int
 	// CornerRadius rounds a frameless window's corners, in DIPs: its
 	// content and material are cut to them (macOS), or the system rounds
 	// it with its own corners (Windows 11).
@@ -443,6 +448,13 @@ type WindowOptions struct {
 	// itself fills, instead of a webview: Window.Surface returns it, the
 	// webview methods do nothing and the webview options are ignored.
 	Surface bool
+}
+
+// BackgroundBlurrer is implemented by backends whose window can blur what
+// is behind it (BackgroundBlur, Window.SetBackgroundBlur). The radius is in
+// DIPs, clamped to 0..100; 0 turns the blur off.
+type BackgroundBlurrer interface {
+	SetBackgroundBlur(radius int)
 }
 
 // DataStoreOptions describe a website data store (AppController.NewDataStore).
