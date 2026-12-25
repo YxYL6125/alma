@@ -775,6 +775,14 @@ func ternChartValues(spec *ternChartSpec) []float64 {
 	return out
 }
 
+// ternBarRect maps a bar spanning two y fractions to its screen rect.
+// ternScale.At returns fractions from the plot's bottom (0) to its top
+// (1), so the higher fraction is the rect's top edge.
+func ternBarRect(plot ui.Rect, x, w, f0, f1 float32) ui.Rect {
+	lo, hi := min(f0, f1), max(f0, f1)
+	return ui.Rect{X: x, Y: plot.Y + (1-hi)*plot.H, W: max(1, w), H: max(1, (hi-lo)*plot.H)}
+}
+
 func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
 	legendLabels, legendColors := ternChartLegendItems(spec, p)
 	ternPaintLegend(pt, r, p, legendLabels, legendColors)
@@ -798,9 +806,7 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 		if !y.Valid(v) {
 			return
 		}
-		y0, y1 := zeroFrac, y.At(v)
-		top, bottom := min(y0, y1), max(y0, y1)
-		pt.Fill(ui.Rect{X: x, Y: plot.Y + top*plot.H, W: max(1, w), H: max(1, (bottom-top)*plot.H)}, col, 2)
+		pt.Fill(ternBarRect(plot, x, w, zeroFrac, y.At(v)), col, 2)
 	}
 	nSeries := len(spec.Series)
 	for i := range spec.Labels {
@@ -834,7 +840,7 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 				if spec.YLog && base <= 0 {
 					y0 = 0
 				}
-				pt.Fill(ui.Rect{X: bx + bw*0.15, Y: plot.Y + min(y0, y1)*plot.H, W: bw * 0.7, H: max(float32(1), float32(math.Abs(float64(y1-y0)))*plot.H)}, colors[si%len(colors)], 2)
+				pt.Fill(ternBarRect(plot, bx+bw*0.15, bw*0.7, y0, y1), colors[si%len(colors)], 2)
 			}
 			continue
 		}
@@ -1030,9 +1036,7 @@ func ternPaintSpark(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 		if !y.Valid(v) {
 			continue
 		}
-		y0, y1 := zeroFrac, y.At(v)
-		top, bottom := min(y0, y1), max(y0, y1)
-		pt.Fill(ui.Rect{X: plot.X + float32(i)*step + (step-barW)/2, Y: plot.Y + top*plot.H, W: barW, H: max(1, (bottom-top)*plot.H)}, col, 2)
+		pt.Fill(ternBarRect(plot, plot.X+float32(i)*step+(step-barW)/2, barW, zeroFrac, y.At(v)), col, 2)
 	}
 	if px, py, in := pt.Pointer(); in && px >= plot.X && px <= plot.X+plot.W && py >= plot.Y && py <= plot.Y+plot.H {
 		idx := int((px - plot.X) / max(1, step))
