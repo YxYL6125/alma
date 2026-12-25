@@ -244,7 +244,7 @@ func ternParsePLY(src string) (*ternMesh, bool) {
 
 func (a *App) tern3DBlock(p *theme.Palette, lang string, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		m, ok := ternParseMesh(lang, b.Code())
+		m, ok := ternParseMeshCached(lang, b.Code())
 		if !ok {
 			ternFallbackCode(c, b, fallback)
 			return

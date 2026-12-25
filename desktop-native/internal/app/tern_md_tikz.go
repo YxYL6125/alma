@@ -2118,7 +2118,7 @@ func (a *App) ternTikzBlock(p *theme.Palette, size float32, fg, muted ui.Color, 
 			ternFallbackCode(c, b, fallback)
 			return
 		}
-		svgSrc, ok := ternTikzRender(code)
+		svgSrc, ok := ternTikzRenderCached(code)
 		if !ok {
 			ternFallbackCode(c, b, fallback)
 			return
