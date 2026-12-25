@@ -570,7 +570,7 @@ func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *mar
 			ternFallbackCode(c, b, fallback)
 			return
 		}
-		d, ok := merParse(mer, merPalette(p))
+		d, ok := merParseCached(mer, merPalette(p))
 		if !ok {
 			ternFallbackCode(c, b, fallback)
 			return
