@@ -292,7 +292,7 @@ func ternTikzExpandForeach(body string, depth int) (string, bool) {
 			j++
 		}
 		vars := strings.Fields(body[varStart:j])
-		if len(vars) == 0 {
+		if len(vars) != 1 || strings.Contains(vars[0], "/") {
 			return "", false
 		}
 		for j < len(body) && unicode.IsSpace(rune(body[j])) {
@@ -342,9 +342,7 @@ func ternTikzExpandForeach(body string, depth int) (string, bool) {
 		}
 		for _, item := range items {
 			sub := loopBody
-			if len(vars) == 1 {
-				sub = ternTikzSubstituteVar(sub, vars[0], item)
-			}
+			sub = ternTikzSubstituteVar(sub, vars[0], item)
 			expanded, ok := ternTikzExpandForeach(sub, depth+1)
 			if !ok {
 				return "", false
@@ -590,11 +588,11 @@ func (p *ternExprParser) parsePrimary() (float64, bool) {
 					return math.Abs(args[0]), true
 				}
 			case "min":
-				if len(args) > 0 {
+				if len(args) >= 2 {
 					return math.Min(args[0], args[1]), true
 				}
 			case "max":
-				if len(args) > 0 {
+				if len(args) >= 2 {
 					return math.Max(args[0], args[1]), true
 				}
 			}
@@ -982,8 +980,8 @@ func ternTikzPath(ctx *ternTikzCtx, cmd, args string) bool {
 		if cmd == "shadedraw" {
 			st.draw = true
 		}
-	case "clip", "useasboundingbox":
-		st.draw, st.fill = false, false
+	case "clip", "useasboundingbox", "pattern":
+		return false
 	}
 	if strings.HasPrefix(args, "[") {
 		if opts, next, ok := ternTikzGroup(args, 0, '[', ']'); ok {
@@ -1030,6 +1028,9 @@ func ternTikzPath(ctx *ternTikzCtx, cmd, args string) bool {
 		}
 		if args[i] == '[' {
 			if opts, next, ok := ternTikzGroup(args, i, '[', ']'); ok {
+				if pending == 't' && ternTikzPathGeometryOpts(opts) {
+					return false
+				}
 				ternTikzApplyStyle(&st, opts, ctx.colors)
 				i = next
 				continue
@@ -1180,11 +1181,7 @@ func ternTikzPath(ctx *ternTikzCtx, cmd, args string) bool {
 			continue
 		}
 		if args[i] == '\\' {
-			i++
-			for i < len(args) && unicode.IsLetter(rune(args[i])) {
-				i++
-			}
-			continue
+			return false
 		}
 		if unicode.IsLetter(rune(args[i])) {
 			word := readWord()
@@ -1204,9 +1201,11 @@ func ternTikzPath(ctx *ternTikzCtx, cmd, args string) bool {
 				}
 				opts := ""
 				if i < len(args) && args[i] == '[' {
-					if o, next, ok := ternTikzGroup(args, i, '[', ']'); ok {
-						opts, i = o, next
+					o, next, ok := ternTikzGroup(args, i, '[', ']')
+					if !ok {
+						return false
 					}
+					opts, i = o, next
 				}
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
@@ -1214,146 +1213,215 @@ func ternTikzPath(ctx *ternTikzCtx, cmd, args string) bool {
 				r := 0.0
 				for _, kv := range ternTikzParseOpts(opts) {
 					if strings.EqualFold(kv[0], "radius") {
-						r, _ = ternTikzLength(kv[1])
+						var ok bool
+						r, ok = ternTikzLength(kv[1])
+						if !ok {
+							return false
+						}
 					}
 				}
 				if i < len(args) && args[i] == '(' {
-					if inner, next, ok := ternTikzGroup(args, i, '(', ')'); ok {
-						r, _ = ternTikzLength(inner)
-						i = next
+					inner, next, ok := ternTikzGroup(args, i, '(', ')')
+					if !ok {
+						return false
 					}
+					r, ok = ternTikzLength(inner)
+					if !ok {
+						return false
+					}
+					i = next
 				}
 				cst := st
 				ternTikzApplyStyle(&cst, opts, ctx.colors)
 				if r <= 0 {
-					if cst.step > 0 {
-						r = cst.step
-					}
+					return false
 				}
-				if r > 0 {
-					ternTikzEmitPath(ctx, ternTikzCircleSegs(cur[0], cur[1], r, r), cst)
-				}
+				ternTikzEmitPath(ctx, ternTikzCircleSegs(cur[0], cur[1], r, r), cst)
 			case "ellipse":
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				rx, ry := 0.0, 0.0
+				opts := ""
 				if i < len(args) && args[i] == '[' {
-					if o, next, ok := ternTikzGroup(args, i, '[', ']'); ok {
-						for _, kv := range ternTikzParseOpts(o) {
-							switch strings.ToLower(kv[0]) {
-							case "x radius":
-								rx, _ = ternTikzLength(kv[1])
-							case "y radius":
-								ry, _ = ternTikzLength(kv[1])
-							case "radius":
-								rx, _ = ternTikzLength(kv[1])
-								ry = rx
-							}
-						}
-						i = next
+					o, next, ok := ternTikzGroup(args, i, '[', ']')
+					if !ok {
+						return false
 					}
+					opts = o
+					for _, kv := range ternTikzParseOpts(o) {
+						switch strings.ToLower(kv[0]) {
+						case "x radius":
+							var ok bool
+							rx, ok = ternTikzLength(kv[1])
+							if !ok {
+								return false
+							}
+						case "y radius":
+							var ok bool
+							ry, ok = ternTikzLength(kv[1])
+							if !ok {
+								return false
+							}
+						case "radius":
+							var ok bool
+							rx, ok = ternTikzLength(kv[1])
+							if !ok {
+								return false
+							}
+							ry = rx
+						}
+					}
+					i = next
 				}
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				if i < len(args) && args[i] == '(' {
-					if inner, next, ok := ternTikzGroup(args, i, '(', ')'); ok {
-						parts := strings.SplitN(inner, " and ", 2)
-						rx, _ = ternTikzLength(parts[0])
-						if len(parts) == 2 {
-							ry, _ = ternTikzLength(parts[1])
-						} else {
-							ry = rx
-						}
-						i = next
+					inner, next, ok := ternTikzGroup(args, i, '(', ')')
+					if !ok {
+						return false
 					}
+					parts := strings.SplitN(inner, " and ", 2)
+					rx, ok = ternTikzLength(parts[0])
+					if !ok {
+						return false
+					}
+					if len(parts) == 2 {
+						ry, ok = ternTikzLength(parts[1])
+						if !ok {
+							return false
+						}
+					} else {
+						ry = rx
+					}
+					i = next
 				}
-				if rx > 0 && ry > 0 {
-					ternTikzEmitPath(ctx, ternTikzCircleSegs(cur[0], cur[1], rx, ry), st)
+				if rx <= 0 || ry <= 0 {
+					return false
 				}
+				cst := st
+				ternTikzApplyStyle(&cst, opts, ctx.colors)
+				ternTikzEmitPath(ctx, ternTikzCircleSegs(cur[0], cur[1], rx, ry), cst)
 			case "arc":
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				startA, endA, rad := 0.0, 0.0, 0.0
 				if i < len(args) && args[i] == '[' {
-					if o, next, ok := ternTikzGroup(args, i, '[', ']'); ok {
-						for _, kv := range ternTikzParseOpts(o) {
-							switch strings.ToLower(kv[0]) {
-							case "start angle":
-								startA, _ = ternTikzEval(kv[1])
-							case "end angle":
-								endA, _ = ternTikzEval(kv[1])
-							case "radius":
-								rad, _ = ternTikzLength(kv[1])
+					o, next, ok := ternTikzGroup(args, i, '[', ']')
+					if !ok {
+						return false
+					}
+					for _, kv := range ternTikzParseOpts(o) {
+						switch strings.ToLower(kv[0]) {
+						case "start angle":
+							var ok bool
+							startA, ok = ternTikzEval(kv[1])
+							if !ok {
+								return false
+							}
+						case "end angle":
+							var ok bool
+							endA, ok = ternTikzEval(kv[1])
+							if !ok {
+								return false
+							}
+						case "radius":
+							var ok bool
+							rad, ok = ternTikzLength(kv[1])
+							if !ok {
+								return false
 							}
 						}
-						i = next
 					}
+					i = next
 				}
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				if i < len(args) && args[i] == '(' {
-					if inner, next, ok := ternTikzGroup(args, i, '(', ')'); ok {
-						parts := strings.Split(inner, ":")
-						if len(parts) == 3 {
-							startA, _ = ternTikzEval(parts[0])
-							endA, _ = ternTikzEval(parts[1])
-							rad, _ = ternTikzLength(parts[2])
-						}
-						i = next
+					inner, next, ok := ternTikzGroup(args, i, '(', ')')
+					if !ok {
+						return false
 					}
+					parts := strings.Split(inner, ":")
+					if len(parts) != 3 {
+						return false
+					}
+					startA, ok = ternTikzEval(parts[0])
+					if !ok {
+						return false
+					}
+					endA, ok = ternTikzEval(parts[1])
+					if !ok {
+						return false
+					}
+					rad, ok = ternTikzLength(parts[2])
+					if !ok {
+						return false
+					}
+					i = next
 				}
-				if rad > 0 && haveCur {
-					sx := math.Cos(startA * math.Pi / 180)
-					sy := math.Sin(startA * math.Pi / 180)
-					cx, cy := cur[0]-rad*sx, cur[1]-rad*sy
-					steps := max(2, int(math.Abs(endA-startA)/6))
-					for k := 1; k <= steps; k++ {
-						a := (startA + (endA-startA)*float64(k)/float64(steps)) * math.Pi / 180
-						p := [2]float64{cx + rad*math.Cos(a), cy + rad*math.Sin(a)}
-						add('L', p)
-						cur = p
-					}
+				if rad <= 0 || !haveCur {
+					return false
+				}
+				sx := math.Cos(startA * math.Pi / 180)
+				sy := math.Sin(startA * math.Pi / 180)
+				cx, cy := cur[0]-rad*sx, cur[1]-rad*sy
+				steps := max(2, int(math.Abs(endA-startA)/6))
+				for k := 1; k <= steps; k++ {
+					a := (startA + (endA-startA)*float64(k)/float64(steps)) * math.Pi / 180
+					p := [2]float64{cx + rad*math.Cos(a), cy + rad*math.Sin(a)}
+					add('L', p)
+					cur = p
 				}
 			case "grid":
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				if i < len(args) && args[i] == '[' {
-					if o, next, ok := ternTikzGroup(args, i, '[', ']'); ok {
-						ternTikzApplyStyle(&st, o, ctx.colors)
-						i = next
+					o, next, ok := ternTikzGroup(args, i, '[', ']')
+					if !ok {
+						return false
 					}
+					ternTikzApplyStyle(&st, o, ctx.colors)
+					i = next
 				}
 				for i < len(args) && unicode.IsSpace(rune(args[i])) {
 					i++
 				}
 				if i < len(args) && args[i] == '(' {
-					if inner, next, ok := ternTikzGroup(args, i, '(', ')'); ok {
-						to, ok := ternTikzParseCoord(ctx, inner, cur, &cur)
-						if ok && haveCur && st.step > 0 {
-							for x := min(cur[0], to[0]); x <= max(cur[0], to[0])+1e-9; x += st.step {
-								ternTikzEmitPath(ctx, []ternTikzSeg{{'M', [3][2]float64{{x, cur[1]}}}, {'L', [3][2]float64{{x, to[1]}}}}, st)
-							}
-							for y := min(cur[1], to[1]); y <= max(cur[1], to[1])+1e-9; y += st.step {
-								ternTikzEmitPath(ctx, []ternTikzSeg{{'M', [3][2]float64{{cur[0], y}}}, {'L', [3][2]float64{{to[0], y}}}}, st)
-							}
-							cur = to
-						}
-						i = next
+					inner, next, ok := ternTikzGroup(args, i, '(', ')')
+					if !ok {
+						return false
 					}
+					to, ok := ternTikzParseCoord(ctx, inner, cur, &cur)
+					if !ok || !haveCur || st.step <= 0 {
+						return false
+					}
+					for x := min(cur[0], to[0]); x <= max(cur[0], to[0])+1e-9; x += st.step {
+						ternTikzEmitPath(ctx, []ternTikzSeg{{'M', [3][2]float64{{x, cur[1]}}}, {'L', [3][2]float64{{x, to[1]}}}}, st)
+					}
+					for y := min(cur[1], to[1]); y <= max(cur[1], to[1])+1e-9; y += st.step {
+						ternTikzEmitPath(ctx, []ternTikzSeg{{'M', [3][2]float64{{cur[0], y}}}, {'L', [3][2]float64{{to[0], y}}}}, st)
+					}
+					cur = to
+					i = next
+				} else {
+					return false
 				}
 			case "node":
 				ternTikzNodeOnPath(ctx, args, &i, cur)
 			default:
-				// Ignore unknown path operation words.
+				return false
 			}
 			continue
 		}
 		i++
+	}
+	if pending != 0 {
+		return false
 	}
 	ternTikzEmitPath(ctx, segs, st)
 	if st.draw && (st.arrowStart || st.arrowEnd) {
@@ -1676,6 +1744,50 @@ func ternTikzReadStatement(s string, i int) (string, int) {
 	return strings.TrimSpace(s[start:i]), i
 }
 
+func ternTikzSkipGroups(s string, i int) int {
+	for {
+		for i < len(s) && unicode.IsSpace(rune(s[i])) {
+			i++
+		}
+		if i >= len(s) || s[i] != '{' && s[i] != '[' {
+			return i
+		}
+		open := s[i]
+		close := byte('}')
+		if open == '[' {
+			close = ']'
+		}
+		_, next, ok := ternTikzGroup(s, i, open, close)
+		if !ok {
+			return i
+		}
+		i = next
+	}
+}
+
+func ternTikzScopeUnsupported(opts string) bool {
+	for _, kv := range ternTikzParseOpts(opts) {
+		k := strings.ToLower(strings.TrimSpace(kv[0]))
+		switch k {
+		case "shift", "xshift", "yshift", "scale", "xscale", "yscale", "rotate",
+			"cm", "transform", "transform canvas", "transform shape", "reset cm",
+			"local bounding box", "name prefix", "name suffix":
+			return true
+		}
+	}
+	return false
+}
+
+func ternTikzPathGeometryOpts(opts string) bool {
+	for _, kv := range ternTikzParseOpts(opts) {
+		switch strings.ToLower(strings.TrimSpace(kv[0])) {
+		case "bend", "bend left", "bend right", "out", "in", "looseness", "relative", "controls", "distance":
+			return true
+		}
+	}
+	return false
+}
+
 func ternTikzRun(ctx *ternTikzCtx, body string) bool {
 	for i := 0; i < len(body); {
 		ctx.work++
@@ -1718,20 +1830,41 @@ func ternTikzRun(ctx *ternTikzCtx, body string) bool {
 			}
 			i = next
 		case "begin", "end":
+			env := ""
 			for i < len(body) && unicode.IsSpace(rune(body[i])) {
 				i++
 			}
 			if i < len(body) && body[i] == '{' {
-				if _, next, ok := ternTikzGroup(body, i, '{', '}'); ok {
+				if inner, next, ok := ternTikzGroup(body, i, '{', '}'); ok {
+					env = strings.TrimSpace(inner)
 					i = next
 				}
 			}
+			opts := ""
 			for i < len(body) && unicode.IsSpace(rune(body[i])) {
 				i++
 			}
 			if i < len(body) && body[i] == '[' {
-				if _, next, ok := ternTikzGroup(body, i, '[', ']'); ok {
+				if inner, next, ok := ternTikzGroup(body, i, '[', ']'); ok {
+					opts = inner
 					i = next
+				}
+			}
+			if name == "begin" {
+				switch env {
+				case "scope":
+					if ternTikzScopeUnsupported(opts) {
+						return false
+					}
+				case "pgfonlayer":
+				default:
+					return false
+				}
+			} else {
+				switch env {
+				case "scope", "pgfonlayer":
+				default:
+					return false
 				}
 			}
 		case "colorlet", "definecolor":
@@ -1775,7 +1908,7 @@ func ternTikzRun(ctx *ternTikzCtx, body string) bool {
 			}
 			if i < len(body) && body[i] == '[' {
 				if o, next, ok := ternTikzGroup(body, i, '[', ']'); ok {
-					ternTikzApplyStyle(&ctx.style, o, ctx.colors)
+					ternTikzApplyPictureOpts(ctx, o)
 					i = next
 				}
 			}
@@ -1790,15 +1923,19 @@ func ternTikzRun(ctx *ternTikzCtx, body string) bool {
 					i = next
 				}
 			}
+		case "matrix", "pic", "graph", "datavisualization", "addplot",
+			"def", "newcommand", "renewcommand", "providecommand",
+			"pgfmathsetmacro", "pgfmathparse", "let":
+			return false
+		case "relax", "par", "noindent", "centering", "raggedright", "raggedleft",
+			"strut", "usetikzlibrary", "tikzset", "tikzstyle", "selectfont",
+			"tiny", "scriptsize", "footnotesize", "small", "normalsize",
+			"large", "Large", "LARGE", "huge", "Huge",
+			"bfseries", "mdseries", "itshape", "upshape", "rmfamily", "sffamily",
+			"ttfamily", "color":
+			i = ternTikzSkipGroups(body, i)
 		default:
-			// Definitions, styles and unknown commands are skipped to their
-			// statement end (or a balanced group).
-			_, next := ternTikzReadStatement(body, i)
-			if next <= i {
-				i++
-			} else {
-				i = next
-			}
+			return false
 		}
 	}
 	return true
