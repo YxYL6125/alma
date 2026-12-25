@@ -1046,6 +1046,18 @@ func (b *mBox) add(c *mBox, x, y float32) {
 	}
 }
 
+// shiftItems offsets b's items by y on a fresh slice: a glyph box may
+// share its items with a mathGlyphCache template, which must stay
+// immutable.
+func (b *mBox) shiftItems(y float32) {
+	items := make([]mItem, len(b.items))
+	copy(items, b.items)
+	for i := range items {
+		items[i].y += y
+	}
+	b.items = items
+}
+
 // paint draws the box with its origin's baseline at (x, y).
 func (b *mBox) paint(p *ui.Painter, x, y float32, fg ui.Color) {
 	for _, it := range b.items {
@@ -1397,9 +1409,7 @@ func (l *mLayout) op(n *mNode, st int) *mBox {
 	b := l.glyphBox(n.ch, font, em, "op")
 	// Centered on the axis.
 	shift := (b.h-b.d)/2 - mAxis*em
-	for i := range b.items {
-		b.items[i].y += shift
-	}
+	b.shiftItems(shift)
 	b.h, b.d = b.h-shift, b.d+shift
 	b.char = false
 	return b
@@ -1657,9 +1667,7 @@ func (l *mLayout) delimOfHeight(r rune, h, em float32, st int) *mBox {
 	}
 	center := func(b *mBox) *mBox {
 		y := -axis + (b.h-b.d)/2
-		for i := range b.items {
-			b.items[i].y += y
-		}
+		b.shiftItems(y)
 		total := b.h + b.d
 		b.h, b.d = total/2+axis, total/2-axis
 		b.char = false
