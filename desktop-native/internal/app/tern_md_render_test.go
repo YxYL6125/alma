@@ -1,0 +1,480 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+
+	"github.com/yetone/alma/desktop-native/internal/theme"
+)
+
+func ternTestView(t *testing.T, src string, o *markdown.Options, w, h int) *ui.Tester {
+	t.Helper()
+	return ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Padding(20).Selectable().Children(func() {
+			markdown.View(c, src, o)
+		})
+	}, w, h)
+}
+
+func TestTernMdDiffParseAndRender(t *testing.T) {
+	diff := "diff --git a/a.go b/a.go\nindex 1..2\n--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,3 @@\n context\n-old line\n+new line\n"
+	files := ternParseDiff("", diff)
+	if len(files) != 1 || files[0].path != "a.go" {
+		t.Fatalf("files = %+v", files)
+	}
+	h := files[0].hunks[0]
+	if h.oldStart != 1 || h.newStart != 1 || len(h.lines) != 3 {
+		t.Fatalf("hunk = %+v", h)
+	}
+	if h.lines[0].oldNo != 1 || h.lines[1].oldNo != 2 || h.lines[1].newNo != 0 || h.lines[2].newNo != 2 {
+		t.Fatalf("line numbers = %+v", h.lines)
+	}
+	if h.lines[1].hlStart < 0 || h.lines[2].hlStart < 0 {
+		t.Fatalf("word emphasis missing: %+v", h.lines)
+	}
+
+	multi := "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n--- a/b.go\n+++ b/b.go\n@@ -2 +2 @@\n-c\n+d\n"
+	if fs := ternParseDiff("", multi); len(fs) != 2 || fs[0].path != "a.go" || fs[1].path != "b.go" {
+		t.Fatalf("multi files = %+v", fs)
+	}
+	if fs := ternParseDiff("", "just text\nno hunks\n"); fs != nil {
+		t.Fatalf("non-diff parsed: %+v", fs)
+	}
+
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	src := "```diff\n" + diff + "```\n"
+	tt := ternTestView(t, src, &ms.prose, 800, 500)
+	for _, want := range []string{"a.go", "Unified", "Split", "old line", "new line"} {
+		if !tt.HasText(want) {
+			t.Fatalf("missing %q in %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("Split"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("old line") || !tt.HasText("new line") {
+		t.Fatalf("split view missing text: %q", tt.Texts())
+	}
+	fallback := ternTestView(t, "```diff\nnot a diff\n```\n", &ms.prose, 600, 300)
+	if !fallback.HasText("not a diff") {
+		t.Fatalf("fallback missing source: %q", fallback.Texts())
+	}
+}
+
+func TestTernMdChartsAllKinds(t *testing.T) {
+	specs := map[string]string{
+		"bars":    `{"kind":"bars","title":"Bars","labels":["A","B"],"series":[1,3]}`,
+		"line":    `{"kind":"line","title":"Line","labels":["A","B","C"],"series":[1,4,2]}`,
+		"area":    `{"kind":"area","title":"Area","labels":["A","B"],"series":[2,5]}`,
+		"donut":   `{"kind":"donut","title":"Donut","series":[{"label":"a","value":2},{"label":"b","value":3}]}`,
+		"spark":   `{"kind":"spark","title":"Spark","series":[1,2,3]}`,
+		"heatmap": `{"kind":"heatmap","title":"Heat","rows":["r1","r2"],"cells":[[0,2],[4,1]]}`,
+		"scatter": `{"kind":"scatter","title":"Scatter","points":[{"id":"a","x":1,"y":2},{"id":"b","x":3,"y":4}]}`,
+	}
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	for kind, src := range specs {
+		t.Run(kind, func(t *testing.T) {
+			spec, ok := ternParseChart(src)
+			if !ok {
+				t.Fatalf("parse failed: %s", src)
+			}
+			if kind == "bars" && spec.Kind != "bars" || kind == "donut" && spec.Kind != "donut" {
+				t.Fatalf("kind = %q", spec.Kind)
+			}
+			md := "```chart\n" + src + "\n```\n"
+			tt := ternTestView(t, md, &ms.prose, 700, 500)
+			if !tt.HasText("Chart: " + spec.Kind) {
+				t.Fatalf("chart canvas missing: %q", tt.Texts())
+			}
+			if !tt.HasText("Source") || !tt.HasText("Copy") {
+				t.Fatalf("controls missing: %q", tt.Texts())
+			}
+		})
+	}
+	yaml := `kind: bars
+title: YAML chart
+labels: [Jan, Feb]
+series:
+  - label: API
+    values: [10, 20]
+`
+	spec, ok := ternParseChart(yaml)
+	if !ok || len(spec.Series) != 1 || spec.Series[0].Label != "API" || len(spec.Series[0].Values) != 2 {
+		t.Fatalf("YAML chart = %+v, %v", spec, ok)
+	}
+	extra := []string{
+		`{"kind":"line","labels":["a","b","c"],"series":[1,null,3],"marks":[2],"unit":"ms"}`,
+		`{"kind":"bars","labels":["a","b"],"stacked":true,"series":[{"label":"api","values":[1,2]},{"label":"web","values":[3,4]}]}`,
+		`{"kind":"pie","series":[{"label":"a","value":1},{"label":"b","value":2}]}`,
+		`{"kind":"sparkline","series":[0,2,1]}`,
+	}
+	for _, src := range extra {
+		if _, ok := ternParseChart(src); !ok {
+			t.Errorf("parse extra chart failed: %s", src)
+		}
+		tt := ternTestView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
+		if !tt.HasText("Source") {
+			t.Errorf("extra chart did not render: %s", src)
+		}
+	}
+	bad := ternTestView(t, "```chart\n{not json\n```\n", &ms.prose, 500, 300)
+	if !bad.HasText("{not json") {
+		t.Fatalf("invalid chart fallback = %q", bad.Texts())
+	}
+}
+
+func TestTernMdDotGraphviz(t *testing.T) {
+	dot := `digraph G {
+  rankdir=LR;
+  node [shape=box];
+  subgraph cluster_core {
+    a [label="API"];
+    b [label="DB", shape=cylinder];
+  }
+  a -> b [label="uses"];
+}`
+	mer, ok := ternDotToMermaid(dot)
+	if !ok {
+		t.Fatal("DOT translation failed")
+	}
+	for _, want := range []string{"flowchart LR", "subgraph cluster_core", `["API"]`, `-->|"uses"|`} {
+		if !strings.Contains(mer, want) {
+			t.Fatalf("Mermaid missing %q:\n%s", want, mer)
+		}
+	}
+	if _, ok := merParse(mer, merPalette(theme.Light())); !ok {
+		t.Fatalf("merParse failed:\n%s", mer)
+	}
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	tt := ternTestView(t, "```dot\n"+dot+"\n```\n", &ms.prose, 800, 500)
+	if !tt.HasText("Graphviz") || !tt.HasText("Source") {
+		t.Fatalf("DOT header missing: %q", tt.Texts())
+	}
+	if err := tt.Click("Source"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("rankdir=LR") {
+		t.Fatalf("DOT source not shown: %q", tt.Texts())
+	}
+	if _, ok := ternDotToMermaid("graph { a -- b }"); !ok {
+		t.Fatal("undirected DOT failed")
+	}
+}
+
+func TestTernMdTikzAndLatexMath(t *testing.T) {
+	tikz := `\begin{tikzpicture}[scale=1]
+  \coordinate (A) at (0,0);
+  \draw[->, thick, red!60] (A) -- (2,1);
+  \draw[blue, dashed] (0,0) rectangle (1.5,1);
+  \fill[green!20] (0,0) circle (0.4);
+  \draw (2,0) ellipse (0.5 and 0.25);
+  \draw (0,2) arc (0:90:0.8);
+  \draw[step=0.5] (0,0) grid (1,1);
+  \draw (0,0) .. controls (1,1) and (2,1) .. (3,0);
+  \node[draw, circle] at (1.5,1.5) {$x$};
+  \foreach \x in {1,2,3} { \node at (\x,2) {$\x$}; }
+\end{tikzpicture}`
+	svg, ok := ternTikzRender(tikz)
+	if !ok || !strings.HasPrefix(svg, "<svg") {
+		t.Fatalf("TikZ SVG = %q, %v", svg, ok)
+	}
+	if !strings.Contains(svg, "<path") || !strings.Contains(svg, "<text") {
+		t.Fatalf("TikZ SVG lacks drawing: %s", svg)
+	}
+	if strings.Count(svg, "<text") < 4 {
+		t.Fatalf("foreach did not expand: %d texts", strings.Count(svg, "<text"))
+	}
+	if _, ok := ternCachedSVG(svg); !ok {
+		t.Fatal("SVG did not parse")
+	}
+	if _, ok := ternTikzRender(`\begin{tikzpicture}\begin{axis}\draw (0,0)--(1,1);\end{axis}\end{tikzpicture}`); ok {
+		t.Fatal("pgfplots axis should be unsupported")
+	}
+	extraTikz := `\begin{tikzpicture}
+  \draw[<->] (30:1) -- (0:2);
+  \draw[<-] (0,0) circle[radius=0.3];
+  \foreach \x in {1,...,3} { \node[draw=red, fill=blue!20] at (\x,0) {A}; }
+\end{tikzpicture}`
+	if svg, ok := ternTikzRender(extraTikz); !ok || strings.Count(svg, "<text") != 3 {
+		t.Fatalf("extra TikZ failed: ok=%v svg=%s", ok, svg)
+	}
+
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	tt := ternTestView(t, "```tikz\n"+tikz+"\n```\n", &ms.prose, 800, 600)
+	if !tt.HasText("TikZ") || !tt.HasText("Source") {
+		t.Fatalf("TikZ header missing: %q", tt.Texts())
+	}
+	if err := tt.Click("Source"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText(`\begin{tikzpicture}`) {
+		t.Fatalf("TikZ source not shown: %q", tt.Texts())
+	}
+	latex := "```latex\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n```\n"
+	lt := ternTestView(t, latex, &ms.prose, 700, 500)
+	if !lt.HasText("LaTeX · TikZ") {
+		t.Fatalf("latex picture header: %q", lt.Texts())
+	}
+	mathFence := ternTestView(t, "```math\nx^2 + y^2 = z^2\n```\n", &ms.prose, 600, 300)
+	if !mathFence.HasText("x^2 + y^2 = z^2") {
+		t.Fatalf("math fence missing: %q", mathFence.Texts())
+	}
+	latexMath := ternTestView(t, "```tex\n\\frac{a}{b}\n```\n", &ms.prose, 600, 300)
+	if !latexMath.HasText(`\frac{a}{b}`) {
+		t.Fatalf("latex math fence missing: %q", latexMath.Texts())
+	}
+	unsupported := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	if !unsupported.HasText(`\begin{axis}`) {
+		t.Fatalf("unsupported TikZ fallback: %q", unsupported.Texts())
+	}
+}
+
+func TestTernMd3DMeshes(t *testing.T) {
+	obj := "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n"
+	stl := "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n"
+	ply := "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n"
+	for lang, src := range map[string]string{"obj": obj, "stl": stl, "ply": ply} {
+		m, ok := ternParseMesh(lang, src)
+		if !ok || len(m.verts) == 0 || len(m.faces) == 0 || m.radius <= 0 {
+			t.Fatalf("%s mesh = %+v, %v", lang, m, ok)
+		}
+	}
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	for lang, src := range map[string]string{"obj": obj, "stl": stl, "ply": ply} {
+		tt := ternTestView(t, "```"+lang+"\n"+src+"```\n", &ms.prose, 700, 500)
+		if !tt.HasText(strings.ToUpper(lang)+" model") || !tt.HasText("Reset View") {
+			t.Fatalf("%s header missing: %q", lang, tt.Texts())
+		}
+		if err := tt.Click("Source"); err != nil {
+			t.Fatal(err)
+		}
+		if !tt.HasText("facet") && !tt.HasText("end_header") && !tt.HasText("v 0 0 0") {
+			t.Fatalf("%s source missing: %q", lang, tt.Texts())
+		}
+	}
+}
+
+func TestTernMdInlineHooks(t *testing.T) {
+	for code, want := range map[string]bool{
+		"f474651040": true, "abcdef0": true, "1234567": false, "deadbeef": false,
+		"ABCDEF123": false, "abcdef": false, "abcdefabcdefabcdefabcdefabcdefabcdefa": false,
+	} {
+		if got := ternIsCommitHash(code); got != want {
+			t.Errorf("commit %q = %v, want %v", code, got, want)
+		}
+	}
+	for code, want := range map[string]bool{
+		"src/foo.ts:42": true, "foo.ts:42-50": true, "./a/b.rs:3:7": true,
+		"~/x.md:9": true, "/abs/Makefile:3": true, "src/Makefile:3": true,
+		"localhost:8080": false, "example.com:80": false, "0.0.0.0:3000": false,
+		"https://x/y.ts:3": false, "Makefile:3": false, "foo.ts:0": false, "foo.ts:42x": false,
+	} {
+		if got := ternIsFileLocation(code); got != want {
+			t.Errorf("location %q = %v, want %v", code, got, want)
+		}
+	}
+	for code, want := range map[string]bool{"#fff": true, "#ff8800": true, "#ff8800cc": true, "#abcd": false, "ff8800": false} {
+		if _, got := ternHexColor(code); got != want {
+			t.Errorf("hex %q = %v, want %v", code, got, want)
+		}
+	}
+
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	if ms.prose.CommitLink == nil || ms.prose.CodePrefix == nil || ms.prose.Badge == nil || !ms.prose.CopyCode {
+		t.Fatalf("inline hooks not wired: commit=%v prefix=%v badge=%v copy=%v",
+			ms.prose.CommitLink != nil, ms.prose.CodePrefix != nil, ms.prose.Badge != nil, ms.prose.CopyCode)
+	}
+	if _, ok := ms.prose.CodePrefix("#ff8800", "", 13); !ok {
+		t.Fatal("swatch prefix missing")
+	}
+	if _, ok := ms.prose.CodePrefix("src/foo.ts:42", "", 13); !ok {
+		t.Fatal("file prefix missing")
+	}
+	if _, ok := ms.prose.CodePrefix("f474651040", "", 13); !ok {
+		t.Fatal("commit prefix missing")
+	}
+	if _, ok := ms.prose.Badge("INFERENCE", "", 13); !ok {
+		t.Fatal("inference badge missing")
+	}
+	if _, ok := ms.prose.Badge("high", "", 13); !ok {
+		t.Fatal("severity badge missing")
+	}
+	src := "Run `f474651040`, edit `src/foo.ts:42`, color `#ff8800`, [INFERENCE: likely] and [INFERENCE].\n\n| Sev |\n|---|\n| high |\n\nCopy `npm install`.\n"
+	tt := ternTestView(t, src, &ms.prose, 800, 500)
+	for _, want := range []string{"f474651040", "src/foo.ts:42", "#ff8800", "INFERENCE", "high", "npm install"} {
+		if !tt.HasText(want) {
+			t.Fatalf("inline %q missing: %q", want, tt.Texts())
+		}
+	}
+	if err := tt.Click("f474651040"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "f474651040" {
+		t.Fatalf("commit copy = %q", got)
+	}
+	if err := tt.Click("npm install"); err != nil {
+		t.Fatal(err)
+	}
+	if got := tt.Clipboard(); got != "npm install" {
+		t.Fatalf("code copy = %q", got)
+	}
+	if !tt.HasText("Copied") {
+		t.Fatalf("Copied indicator missing: %q", tt.Texts())
+	}
+
+	// Existing CodeLink file links are not hijacked by CopyCode.
+	clicks := 0
+	o := &markdown.Options{
+		Theme:    markdown.DefaultTheme(ui.LightTheme()),
+		CopyCode: true,
+		CodeLink: func(code string) (string, string) {
+			if code == "src/foo.ts:42" {
+				return "file:///tmp/foo.ts", "Open"
+			}
+			return "", ""
+		},
+		OnLinkClick: func(url string, mods ui.Modifiers) bool {
+			clicks++
+			return true
+		},
+	}
+	linkTT := ternTestView(t, "See `src/foo.ts:42`.", o, 500, 200)
+	if err := linkTT.Click("src/foo.ts:42"); err != nil {
+		t.Fatal(err)
+	}
+	if clicks != 1 || linkTT.Clipboard() != "" {
+		t.Fatalf("CodeLink hijacked: clicks=%d clipboard=%q", clicks, linkTT.Clipboard())
+	}
+
+	// A file link produced by hdc_filelinks (code inside a Markdown link)
+	// keeps its link behavior and receives the file glyph prefix.
+	explicitClicks := 0
+	explicit := &markdown.Options{
+		Theme:      markdown.DefaultTheme(ui.LightTheme()),
+		CopyCode:   true,
+		CodePrefix: ms.prose.CodePrefix,
+		OnLinkClick: func(url string, mods ui.Modifiers) bool {
+			explicitClicks++
+			return true
+		},
+	}
+	explicitTT := ternTestView(t, "See [`src/foo.ts:42`](<alma-file:src%2Ffoo.ts:42>).", explicit, 500, 200)
+	if !explicitTT.HasText("src/foo.ts:42") {
+		t.Fatalf("explicit file link text missing: %q", explicitTT.Texts())
+	}
+	if err := explicitTT.Click("src/foo.ts:42"); err != nil {
+		t.Fatal(err)
+	}
+	if explicitClicks != 1 || explicitTT.Clipboard() != "" {
+		t.Fatalf("explicit file link hijacked: clicks=%d clipboard=%q", explicitClicks, explicitTT.Clipboard())
+	}
+}
+
+func TestTernMdChatAndHerdrWiring(t *testing.T) {
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	var hm *hdcMd
+	_ = ui.NewTester(func(c *ui.Context) {
+		p := a.palette(c)
+		ms = a.msgMarkdown(p)
+		hm = a.hdcMarkdown(p)
+		ui.Text(c, "ok")
+	}, 400, 100)
+	if ms == nil || hm == nil {
+		t.Fatal("markdown options not derived")
+	}
+	langs := []string{"diff", "patch", "chart", "charts", "vega-lite", "dot", "graphviz", "tikz", "latex", "tex", "math", "obj", "stl", "ply"}
+	for _, lang := range langs {
+		if ms.prose.Code[lang] == nil {
+			t.Errorf("Alma chat missing code handler %q", lang)
+		}
+		if hm.reply.Code[lang] == nil {
+			t.Errorf("Herdr chat missing code handler %q", lang)
+		}
+	}
+	for name, o := range map[string]*markdown.Options{"alma": &ms.prose, "herdr": &hm.reply} {
+		if o.CommitLink == nil || o.CodePrefix == nil || o.Badge == nil || !o.CopyCode {
+			t.Errorf("%s inline hooks missing: commit=%v prefix=%v badge=%v copy=%v",
+				name, o.CommitLink != nil, o.CodePrefix != nil, o.Badge != nil, o.CopyCode)
+		}
+	}
+	if hm.user.CopyCode {
+		t.Error("Herdr user message should not enable click-to-copy")
+	}
+
+	fences := map[string]string{
+		"diff":      "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n",
+		"patch":     "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n",
+		"chart":     `{"kind":"bars","title":"Bars","series":[1,2]}`,
+		"charts":    `{"kind":"line","title":"Line","series":[1,2]}`,
+		"vega-lite": `{"kind":"area","title":"Area","series":[1,2]}`,
+		"dot":       "digraph { a -> b }",
+		"graphviz":  "graph { a -- b }",
+		"tikz":      "\\begin{tikzpicture}\\draw (0,0)--(1,1);\\end{tikzpicture}",
+		"latex":     "x^2",
+		"tex":       "\\frac{a}{b}",
+		"math":      "x^2",
+		"obj":       "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n",
+		"stl":       "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n",
+		"ply":       "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n",
+	}
+	for lang, src := range fences {
+		tt := ternTestView(t, "```"+lang+"\n"+src+"\n```\n", &hm.reply, 700, 500)
+		if len(tt.Texts()) == 0 {
+			t.Errorf("Herdr %s rendered no text", lang)
+		}
+	}
+	inline := ternTestView(t, "Run `f474651040` and `npm install`.", &hm.reply, 600, 200)
+	if err := inline.Click("f474651040"); err != nil {
+		t.Fatal(err)
+	}
+	if inline.Clipboard() != "f474651040" {
+		t.Fatalf("Herdr commit copy = %q", inline.Clipboard())
+	}
+	if err := inline.Click("npm install"); err != nil {
+		t.Fatal(err)
+	}
+	if inline.Clipboard() != "npm install" {
+		t.Fatalf("Herdr code copy = %q", inline.Clipboard())
+	}
+}

@@ -34,6 +34,21 @@ func (a *App) msgMdExtras(p *theme.Palette, s *msgUIState) {
 	code["infographic"] = a.msgInfographicBlock(p.Dark)
 	code["strudel"] = a.msgStrudelBlock(p.Dark)
 	code["tidal"] = code["strudel"]
+	code["diff"] = a.ternDiffBlock(p, code["diff"])
+	code["patch"] = code["diff"]
+	code["chart"] = a.ternChartBlock(p, code["chart"])
+	code["charts"] = code["chart"]
+	code["vega-lite"] = code["chart"]
+	code["dot"] = a.ternDotBlock(p, code["dot"])
+	code["graphviz"] = code["dot"]
+	code["obj"] = a.tern3DBlock(p, "obj", code["obj"])
+	code["stl"] = a.tern3DBlock(p, "stl", code["stl"])
+	code["ply"] = a.tern3DBlock(p, "ply", code["ply"])
+	mathBlock := ternMathFenceBlock(textBody, p.Foreground, p.MutedForeground, a.uiCodeFont())
+	code["math"] = mathBlock
+	code["tikz"] = a.ternTikzBlock(p, textBody, p.Foreground, p.MutedForeground, a.uiCodeFont(), false, code["tikz"])
+	code["latex"] = a.ternTikzBlock(p, textBody, p.Foreground, p.MutedForeground, a.uiCodeFont(), true, code["latex"])
+	code["tex"] = code["latex"]
 	for _, l := range []string{"svg", "xml", "html"} { // ms_svgblock.go: an SVG shows as its image
 		code[l] = a.msSvgBlock(p.Dark, code[l])
 	}
@@ -51,5 +66,7 @@ func (a *App) msgMdExtras(p *theme.Palette, s *msgUIState) {
 		o.o.LinkIcon, o.o.LinkLabel = icon, msgLinkLabel
 		o.o.Appear = m1MdAppear // m1_mdappear.go: blocks rise 4px as they stream in
 	}
+	ternMdInlineOptions(p, &s.prose)
+	ternMdInlineOptions(p, &s.think)
 	s.summary.InlineEmoji = msgInlineEmoji
 }
