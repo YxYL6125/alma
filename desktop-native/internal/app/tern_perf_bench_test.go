@@ -5,6 +5,9 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func ternBenchMermaidFlowchart() string {
@@ -95,5 +98,75 @@ func BenchmarkTernTarget_MathColdEvict(b *testing.B) {
 		if !ok || box == nil || box.w <= 0 {
 			b.Fatalf("math layout failed for %s", tex)
 		}
+	}
+}
+
+// BenchmarkTernTarget_MathWarmHit measures the O(1) LRU hit path.
+func BenchmarkTernTarget_MathWarmHit(b *testing.B) {
+	tex := `\frac{\sum_{k=1}^{10} x_k^2}{\sqrt{1 + \alpha_7}}`
+	if box, ok := mathLayout(tex, 15, true); !ok || box == nil {
+		b.Fatal("warm-up layout failed")
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		box, ok := mathLayout(tex, 15, true)
+		if !ok || box == nil || box.w <= 0 {
+			b.Fatal("math layout failed")
+		}
+	}
+}
+
+func ternBenchInfographic() string {
+	var sb strings.Builder
+	sb.WriteString("infographic chart-column-simple\ndata\n  title Quarterly Metrics\n  desc Revenue and growth across regions\n  items\n")
+	for i := range 40 {
+		fmt.Fprintf(&sb, "    - label Region %d\n      desc Quarterly performance summary for region %d\n      value %d\n", i, i, (i+1)*125)
+	}
+	return sb.String()
+}
+
+// BenchmarkTernTarget_InfographicPerFrameCached measures a cached
+// per-frame infographic parse (compare BenchmarkBaseline_D3_IgParse_PerFrame).
+func BenchmarkTernTarget_InfographicPerFrameCached(b *testing.B) {
+	src := ternBenchInfographic()
+	if doc, perr := igParseCached(src); perr != "" || len(doc.items) == 0 {
+		b.Fatalf("igParseCached failed: %s", perr)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		doc, perr := igParseCached(src)
+		if perr != "" || len(doc.items) == 0 {
+			b.Fatalf("igParseCached failed: %s", perr)
+		}
+	}
+}
+
+// BenchmarkTernTarget_MarkdownStream120Hz measures one frame building a
+// realistic streaming reply: prose, inline and display math, a code block
+// and a native Mermaid diagram.
+func BenchmarkTernTarget_MarkdownStream120Hz(b *testing.B) {
+	a := New()
+	defer a.Close()
+	p := paletteLight
+	s := a.msgMarkdown(p)
+	var sb strings.Builder
+	sb.WriteString("# Streaming reply\n\n")
+	for i := range 40 {
+		fmt.Fprintf(&sb, "Paragraph %d with **bold**, `inline code`, and inline math $a_%d^2 + b_%d = c$.\n\n", i, i, i)
+	}
+	sb.WriteString("$$\n\\frac{\\sum_{k=1}^{n} x_k^2}{\\sqrt{1+\\alpha}}\n$$\n\n")
+	sb.WriteString("```go\n" + strings.Repeat("func compute(x int) int { return x * 2 }\n", 20) + "```\n\n")
+	sb.WriteString("```mermaid\n" + ternBenchMermaidFlowchart() + "```\n")
+	src := sb.String()
+	tt := ui.NewTester(func(c *ui.Context) {
+		markdown.View(c, src, &s.prose)
+	}, 760, 1200)
+	tt.Frame() // warm mermaid native layout, math and highlighting caches
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		tt.Frame()
 	}
 }
