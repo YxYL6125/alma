@@ -1,15 +1,120 @@
 package app
 
 import (
+	"image"
 	"math"
 	"strings"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
 
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
+
+func ternChartPixelTest(t *testing.T, src string, w, h int) (*image.RGBA, *theme.Palette) {
+	t.Helper()
+	spec, ok := ternParseChart(src)
+	if !ok {
+		t.Fatalf("parse failed: %s", src)
+	}
+	a := New()
+	t.Cleanup(a.Close)
+	var pal *theme.Palette
+	tt := ui.NewTester(func(c *ui.Context) {
+		pal = a.palette(c)
+		ui.Box(c).Fill().Draw(func(pt *ui.Painter, r ui.Rect) {
+			ternPaintChart(pt, r, pal, spec)
+		})
+	}, w, h)
+	return tt.Image(), pal
+}
+
+func ternPixelNear(img *image.RGBA, x, y int, c ui.Color) bool {
+	r, g, b, a := img.At(x, y).RGBA()
+	dr, dg, db := int(r>>8)-int(c.R), int(g>>8)-int(c.G), int(b>>8)-int(c.B)
+	if dr < 0 {
+		dr = -dr
+	}
+	if dg < 0 {
+		dg = -dg
+	}
+	if db < 0 {
+		db = -db
+	}
+	return dr <= 12 && dg <= 12 && db <= 12 && a>>8 >= 200
+}
+
+func TestTernMdChartBarGeometry(t *testing.T) {
+	plot := ui.Rect{X: 0, Y: 10, W: 200, H: 300}
+	r := ternBarRect(plot, 5, 20, 0, 1.0/3)
+	if math.Abs(float64(r.Y-(10+(1-1.0/3)*300))) > 0.01 || math.Abs(float64(r.H-100)) > 0.01 {
+		t.Fatalf("bar rect for 1 in 0..3 = %+v", r)
+	}
+	neg := ternBarRect(plot, 5, 20, 0.5, 0.25)
+	if math.Abs(float64(neg.Y-(10+150))) > 0.01 || math.Abs(float64(neg.H-75)) > 0.01 {
+		t.Fatalf("negative bar rect = %+v", neg)
+	}
+
+	canvas := ui.Rect{X: 0, Y: 0, W: 400, H: 300}
+	// Plain bars: series [1,3] on an explicit 0..3 axis; bar 1 fills the
+	// lower third of the plot, bar 3 the whole plot.
+	src := `{"kind":"bars","labels":["A","B"],"series":[1,3],"min":0,"max":3}`
+	img, pal := ternChartPixelTest(t, src, 400, 300)
+	colors := ternSeriesColors(pal)
+	spec, _ := ternParseChart(src)
+	plot = ternChartPlotRect(canvas, spec, false)
+	band := chart.NewBand("A", "B").Padding(0.2, 0.1)
+	ax := int(plot.X + band.At(0)*plot.W)
+	bx := int(plot.X + band.At(1)*plot.W)
+	topA := int(plot.Y + (1-1.0/3)*plot.H)
+	if !ternPixelNear(img, ax, topA+10, colors[0]) || !ternPixelNear(img, ax, int(plot.Y+plot.H)-4, colors[0]) {
+		t.Fatalf("bar 1 does not fill the lower third (top=%d)", topA)
+	}
+	if ternPixelNear(img, ax, topA-10, colors[0]) || ternPixelNear(img, ax, int(plot.Y)+20, colors[0]) {
+		t.Fatal("bar 1 drawn at the top of the plot")
+	}
+	if !ternPixelNear(img, bx, int(plot.Y)+20, colors[0]) || !ternPixelNear(img, bx, int(plot.Y+plot.H)-4, colors[0]) {
+		t.Fatal("bar 3 does not fill the plot")
+	}
+
+	// Stacked: s1=1, s2=3 on 0..4; s1 sits on the baseline, s2 above it.
+	src = `{"kind":"bars","labels":["A"],"stacked":true,"min":0,"max":4,"series":[{"label":"s1","values":[1]},{"label":"s2","values":[3]}]}`
+	img, pal = ternChartPixelTest(t, src, 400, 300)
+	colors = ternSeriesColors(pal)
+	spec, _ = ternParseChart(src)
+	plot = ternChartPlotRect(canvas, spec, true)
+	cx := int(plot.X + chart.NewBand("A").Padding(0.2, 0.1).At(0)*plot.W)
+	if !ternPixelNear(img, cx, int(plot.Y+plot.H)-10, colors[0]) {
+		t.Fatal("stacked bottom segment missing at baseline")
+	}
+	if ternPixelNear(img, cx, int(plot.Y+plot.H)-10, colors[1]) {
+		t.Fatal("stacked bottom segment holds the upper series color")
+	}
+	if !ternPixelNear(img, cx, int(plot.Y)+60, colors[1]) || ternPixelNear(img, cx, int(plot.Y)+60, colors[0]) {
+		t.Fatal("stacked top segment missing or flipped")
+	}
+
+	// Spark: [1,3] on 0..3; first bar fills the bottom third only.
+	src = `{"kind":"spark","series":[1,3],"min":0,"max":3}`
+	img, pal = ternChartPixelTest(t, src, 400, 300)
+	colors = ternSeriesColors(pal)
+	plot = ui.Rect{X: 8, Y: 8, W: 384, H: 284}
+	step := plot.W / 2
+	barW := step * 0.72
+	x0 := int(plot.X + (step-barW)/2 + barW/2)
+	x1 := x0 + int(step)
+	if !ternPixelNear(img, x0, int(plot.Y+(1-1.0/3)*plot.H)+10, colors[0]) || !ternPixelNear(img, x0, int(plot.Y+plot.H)-4, colors[0]) {
+		t.Fatal("spark bar 1 does not fill the lower third")
+	}
+	if ternPixelNear(img, x0, int(plot.Y)+20, colors[0]) {
+		t.Fatal("spark bar 1 drawn at the top of the plot")
+	}
+	if !ternPixelNear(img, x1, int(plot.Y)+20, colors[0]) {
+		t.Fatal("spark bar 3 does not reach the top")
+	}
+}
 
 func ternTestView(t *testing.T, src string, o *markdown.Options, w, h int) *ui.Tester {
 	t.Helper()
@@ -270,8 +375,43 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 	if strings.Count(svg, "<text") < 4 {
 		t.Fatalf("foreach did not expand: %d texts", strings.Count(svg, "<text"))
 	}
-	if _, ok := ternCachedSVG(svg); !ok {
+	if parsed, ok := ternCachedSVG(svg); !ok {
 		t.Fatal("SVG did not parse")
+	} else if w, h := parsed.Size(); w < 200 || h < 200 || w > 450 || h > 292 {
+		t.Fatalf("TikZ fixture size = %.1fx%.1f, want a fitted panel-sized picture", w, h)
+	}
+	// Bare coordinates and dimensions are TikZ's default 1cm, not points;
+	// bare stroke widths stay points.
+	if v, ok := ternTikzLength("2"); !ok || math.Abs(v-2*ternTikzCM) > 1e-6 {
+		t.Fatalf("bare 2 = %v, %v, want 2cm", v, ok)
+	}
+	if v, ok := ternTikzLengthPt("1"); !ok || v != 1 {
+		t.Fatalf("bare line width 1 = %v, %v, want 1pt", v, ok)
+	}
+	st := ternTikzDefaultStyle()
+	ternTikzApplyStyle(&st, "line width=2", nil)
+	if math.Abs(st.lineWidth-2) > 1e-6 {
+		t.Fatalf("line width=2 = %v, want 2pt", st.lineWidth)
+	}
+	ternTikzApplyStyle(&st, "step=0.5", nil)
+	if math.Abs(st.step-0.5*ternTikzCM) > 1e-6 {
+		t.Fatalf("step=0.5 = %v, want 0.5cm", st.step)
+	}
+	line := `\begin{tikzpicture}\draw (0,0) -- (2,1);\end{tikzpicture}`
+	lineSVG, ok := ternTikzRender(line)
+	if !ok {
+		t.Fatal("simple line TikZ failed")
+	}
+	parsed, ok := ternCachedSVG(lineSVG)
+	if !ok {
+		t.Fatal("simple line SVG did not parse")
+	}
+	lw, lh := parsed.Size()
+	if lw < 150 || lh < 80 {
+		t.Fatalf("line (0,0)--(2,1) rendered tiny: %.1fx%.1f", lw, lh)
+	}
+	if ratio := float64(lw-8) / float64(lh-8); math.Abs(ratio-2) > 0.05 {
+		t.Fatalf("line (0,0)--(2,1) aspect = %.3f, want 2", ratio)
 	}
 	if _, ok := ternTikzRender(`\begin{tikzpicture}\begin{axis}\draw (0,0)--(1,1);\end{axis}\end{tikzpicture}`); ok {
 		t.Fatal("pgfplots axis should be unsupported")

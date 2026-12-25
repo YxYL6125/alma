@@ -611,9 +611,16 @@ func (p *ternExprParser) parsePrimary() (float64, bool) {
 	return v, err == nil
 }
 
-func ternTikzLength(s string) (float64, bool) {
+// ternTikzLength parses a TikZ length into points. A bare number is a
+// coordinate or dimension, which TikZ reads in its default unit of 1cm.
+func ternTikzLength(s string) (float64, bool) { return ternTikzLengthUnit(s, ternTikzCM) }
+
+// ternTikzLengthPt parses a stroke-width length: a bare number there stays
+// in points (line width=1 is 1pt), matching TikZ's pgflinewidth.
+func ternTikzLengthPt(s string) (float64, bool) { return ternTikzLengthUnit(s, 1) }
+
+func ternTikzLengthUnit(s string, unit float64) (float64, bool) {
 	s = strings.TrimSpace(s)
-	unit := 1.0
 	for _, u := range []struct {
 		suffix string
 		factor float64
@@ -733,7 +740,7 @@ func ternTikzApplyStyle(st *ternTikzStyle, opts string, colors map[string]string
 				st.drawColor, st.fillColor, st.textColor = c, c, c
 			}
 		case "line width":
-			if n, ok := ternTikzLength(v); ok {
+			if n, ok := ternTikzLengthPt(v); ok {
 				st.lineWidth = n
 			}
 		case "thin":
@@ -1947,13 +1954,14 @@ func ternTikzSVG(d *ternTikzDrawing) string {
 	}
 	w := d.maxX - d.minX
 	h := d.maxY - d.minY
-	scale := 1.5
 	if w <= 0 || h <= 0 {
 		w, h = max(w, 1), max(h, 1)
 	}
-	if w*scale > 2400 || h*scale > 2400 {
-		scale = 2400 / max(w, h)
-	}
+	// Fit the picture to the panel's box: shrink large drawings to fit,
+	// and grow small ones (a few cm) so the picture fills the width or
+	// height without becoming a speck, up to 4x.
+	const boxW, boxH = 440.0, 280.0
+	scale := min(4.0, min(boxW/w, boxH/h))
 	pad := 4.0
 	W, H := w*scale+2*pad, h*scale+2*pad
 	px := func(x float64) float64 { return (x-d.minX)*scale + pad }
