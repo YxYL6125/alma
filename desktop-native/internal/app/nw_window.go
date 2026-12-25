@@ -155,6 +155,7 @@ func nwOptions(k *App, from *mygo.Window) mygo.WindowOptions {
 		CornerRadius:         VbWindowCornerRadius(),
 		Vibrancy:             k.MainWindowVibrancy(), // tern_glass.go: the user's window material
 		BackgroundBlur:       k.MainWindowBlur(),
+		BackdropReady:        true,
 		Content:              ui.View(k.View),
 	}
 	if from != nil && !from.IsDestroyed() {

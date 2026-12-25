@@ -246,10 +246,13 @@ type App struct {
 	launchTC     map[string]any // themeConfig read before the backend answered (gd1_launch_theme.go)
 	launchUI     map[string]any // ui, likewise (uiLocal)
 	// The window material last applied (tern_glass.go), and the desktop's
-	// Reduce Transparency as the last frame read it.
+	// Reduce Transparency as the last frame read it (glassSystemRT is the
+	// value read before the first frame, for launch options).
 	glassApplied            WindowAppearance
 	glassSyncInit           bool
 	glassReduceTransparency bool
+	glassSystemRT           bool
+	glassSystemKnown        bool
 	settingsTab             string
 	settingsAnchor          string
 
