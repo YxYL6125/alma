@@ -1,6 +1,7 @@
 package app
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -138,6 +139,70 @@ series:
 	}
 }
 
+func TestTernMdChartLogAxes(t *testing.T) {
+	spec, ok := ternParseChart(`{"kind":"line","title":"Log","labels":["a","b","c","d"],"series":[1,10,100,1000],"yLog":true}`)
+	if !ok || !spec.YLog {
+		t.Fatalf("yLog chart parse = %+v, %v", spec, ok)
+	}
+	y, ok := ternChartAxisScale(spec, ternChartValues(spec), spec.Marks, true)
+	if !ok || !y.log {
+		t.Fatalf("yLog scale = %+v, %v", y, ok)
+	}
+	if math.Abs(float64(y.At(10)-1.0/3.0)) > 0.02 || math.Abs(float64(y.At(100)-2.0/3.0)) > 0.02 {
+		t.Fatalf("yLog mapping is not logarithmic: 10=%v 100=%v", y.At(10), y.At(100))
+	}
+	if ticks := y.Ticks(5); len(ticks) < 2 || ticks[0].Value != 1 || ticks[len(ticks)-1].Value != 1000 {
+		t.Fatalf("yLog ticks = %+v", ticks)
+	}
+
+	spec, ok = ternParseChart(`{"kind":"bars","labels":["a","b","c"],"series":[10,0,-1],"yLog":true,"min":1,"max":100}`)
+	if !ok || !spec.YLog {
+		t.Fatalf("yLog bars parse = %+v, %v", spec, ok)
+	}
+	y, ok = ternChartAxisScale(spec, ternChartValues(spec), spec.Marks, true)
+	if !ok || !y.Valid(10) || y.Valid(0) || y.Valid(-1) || math.Abs(float64(y.At(10)-0.5)) > 0.02 {
+		t.Fatalf("yLog bars scale = %+v, ok=%v", y, ok)
+	}
+
+	spec, ok = ternParseChart(`{"kind":"scatter","xLog":true,"yLog":true,"points":[{"x":1,"y":1},{"x":10,"y":100},{"x":0,"y":5},{"x":5,"y":0}]}`)
+	if !ok || !spec.XLog || !spec.YLog {
+		t.Fatalf("log scatter parse = %+v, %v", spec, ok)
+	}
+	if pts := ternChartScatterPoints(spec); len(pts) != 2 {
+		t.Fatalf("log scatter points = %+v", pts)
+	}
+	x, y, ok := ternChartScatterScales(spec)
+	if !ok || !x.log || !y.log || math.Abs(float64(x.At(10)-1)) > 0.02 || math.Abs(float64(y.At(100)-1)) > 0.02 {
+		t.Fatalf("log scatter scales = %+v %+v ok=%v", x, y, ok)
+	}
+
+	for _, src := range []string{
+		`{"kind":"line","yLog":true,"series":[0,-1]}`,
+		`{"kind":"line","xLog":true,"series":[1,10]}`,
+		`{"kind":"donut","yLog":true,"series":[{"label":"a","value":1}]}`,
+	} {
+		if _, ok := ternParseChart(src); ok {
+			t.Errorf("unsupported/invalid log chart parsed: %s", src)
+		}
+	}
+
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	valid := ternTestView(t, "```chart\n"+`{"kind":"line","title":"Log","labels":["a","b"],"series":[1,10],"yLog":true}`+"\n```\n", &ms.prose, 700, 500)
+	if !valid.HasText("Chart: line") {
+		t.Fatalf("valid yLog chart fell back: %q", valid.Texts())
+	}
+	fallback := ternTestView(t, "```chart\n"+`{"kind":"line","yLog":true,"series":[0,-1]}`+"\n```\n", &ms.prose, 700, 500)
+	if !fallback.HasText(`"yLog":true`) {
+		t.Fatalf("invalid yLog chart did not fall back to source: %q", fallback.Texts())
+	}
+}
+
 func TestTernMdDotGraphviz(t *testing.T) {
 	dot := `digraph G {
   rankdir=LR;
@@ -219,6 +284,45 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 	if svg, ok := ternTikzRender(extraTikz); !ok || strings.Count(svg, "<text") != 3 {
 		t.Fatalf("extra TikZ failed: ok=%v svg=%s", ok, svg)
 	}
+	if _, ok := ternTikzEval("min(1)"); ok {
+		t.Fatal("min(1) should fail without panicking")
+	}
+	if _, ok := ternTikzEval("max(1)"); ok {
+		t.Fatal("max(1) should fail without panicking")
+	}
+	if v, ok := ternTikzEval("min(2,1)"); !ok || v != 1 {
+		t.Fatalf("min(2,1) = %v, %v", v, ok)
+	}
+	if v, ok := ternTikzEval("max(2,1)"); !ok || v != 2 {
+		t.Fatalf("max(2,1) = %v, %v", v, ok)
+	}
+	for _, bad := range []string{
+		`\begin{tikzpicture}\draw (min(1),0) -- (1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\draw (max(1),0) -- (1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\draw (0,0) circle[radius=min(1)];\end{tikzpicture}`,
+		`\begin{tikzpicture}\draw (0,0) plot coordinates {(1,1)};\end{tikzpicture}`,
+		`\begin{tikzpicture}\draw (0,0) -- (1,1);\clip (0,0) rectangle (1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\useasboundingbox (0,0) rectangle (1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\matrix { \node {a}; };\end{tikzpicture}`,
+		`\begin{tikzpicture}\foo;\end{tikzpicture}`,
+		`\begin{tikzpicture}\foreach \x/\y in {1/a} { \node at (\x,0) {A}; }\end{tikzpicture}`,
+		`\begin{tikzpicture}\begin{scope}[shift={(1,1)}]\draw (0,0)--(1,1);\end{scope}\end{tikzpicture}`,
+		`\begin{tikzpicture}\draw (0,0) to[bend left] (1,0);\end{tikzpicture}`,
+	} {
+		if _, ok := ternTikzRender(bad); ok {
+			t.Errorf("unsupported TikZ did not fail closed: %s", bad)
+		}
+	}
+	for _, good := range []string{
+		`\begin{tikzpicture}\draw (min(2,1),0) -- (1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\tikzset{every node/.style={draw}}\draw (0,0)--(1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\color{red}\draw (0,0)--(1,1);\end{tikzpicture}`,
+		`\begin{tikzpicture}\begin{scope}[red]\draw (0,0)--(1,1);\end{scope}\end{tikzpicture}`,
+	} {
+		if _, ok := ternTikzRender(good); !ok {
+			t.Errorf("supported TikZ failed: %s", good)
+		}
+	}
 
 	a := New()
 	t.Cleanup(a.Close)
@@ -253,6 +357,14 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 	unsupported := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
 	if !unsupported.HasText(`\begin{axis}`) {
 		t.Fatalf("unsupported TikZ fallback: %q", unsupported.Texts())
+	}
+	singleArg := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\draw (min(1),0) -- (1,1);\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	if !singleArg.HasText("min(1)") {
+		t.Fatalf("single-arg min did not fall back to source: %q", singleArg.Texts())
+	}
+	unknownPath := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\draw (0,0) plot coordinates {(1,1)};\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	if !unknownPath.HasText("plot coordinates") {
+		t.Fatalf("unknown path op did not fall back to source: %q", unknownPath.Texts())
 	}
 }
 
