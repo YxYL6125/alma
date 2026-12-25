@@ -166,14 +166,17 @@ func (b *Backend) NewWindow(o *platform.WindowOptions, h platform.WindowHandler)
 	// a popup (barless). Where DirectComposition is unavailable, the window
 	// keeps its bitmap: what it shows shows, and the material does not. The
 	// style is the window's for life: Windows neither adds it nor removes it
-	// later.
-	w.noRedirect = (o.Vibrancy != "" || o.BackgroundBlur > 0) && systemBackdrops() && (!w.hiddenTitleBar && !o.Surface || b.composition() != nil)
-	if o.Flyout != nil || o.Transparent && o.Surface {
-		// What the content leaves transparent shows what is behind: native
-		// UI's frames show their alpha through DirectComposition, which an
-		// opaque redirection bitmap would cover.
-		w.noRedirect = b.composition() != nil
+	// later, so native UI that may switch to a material (BackdropReady, as
+	// the Settings window does) opens without it too when DirectComposition
+	// can draw it.
+	backdrops := systemBackdrops()
+	composition := false
+	if o.Flyout != nil || o.Transparent && o.Surface ||
+		(o.Vibrancy != "" || o.BackgroundBlur > 0) && w.hiddenTitleBar ||
+		o.BackdropReady && o.Surface && backdrops {
+		composition = b.composition() != nil
 	}
+	w.noRedirect = platform.NeedsNoRedirect(o, w.hiddenTitleBar, backdrops, composition)
 	var owner uintptr
 	if p, ok := o.Parent.(*window); ok && p != nil && !p.closed {
 		w.parent, owner = p, p.hwnd

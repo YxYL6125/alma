@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"image"
 	"math"
 	"reflect"
 	"runtime"
@@ -57,33 +59,36 @@ func TestTernGlassParse(t *testing.T) {
 }
 
 func TestTernGlassAlphas(t *testing.T) {
+	// Panes replace the window tint (Tern's pane model), so there are only
+	// two surface alphas: the sidebar follows window opacity, the main pane
+	// follows pane opacity.
 	solid := WindowAppearance{Material: WindowMaterialSolid, Opacity: 0.4, PaneOpacity: 0.6}
 	for _, dark := range []bool{false, true} {
-		if r, s, p, c := glassSurfaceAlphas(solid, dark); r != 1 || s != 1 || p != 1 || c != 1 {
-			t.Errorf("solid dark=%v alphas = %v %v %v %v, want 1 1 1 1", dark, r, s, p, c)
+		if s, p := glassSurfaceAlphas(solid, dark); s != 1 || p != 1 {
+			t.Errorf("solid dark=%v alphas = %v %v, want 1 1", dark, s, p)
 		}
 	}
 	// Dark uses the opacities as set.
 	cfg := WindowAppearance{Material: WindowMaterialGlass, Opacity: 0.4, PaneOpacity: 0.6}
-	if r, s, p, c := glassSurfaceAlphas(cfg, true); !ternNear(r, 0.4) || !ternNear(s, 0.6) || !ternNear(p, 0.6) || !ternNear(c, 0.4) {
-		t.Errorf("dark alphas = %v %v %v %v", r, s, p, c)
+	if s, p := glassSurfaceAlphas(cfg, true); !ternNear(s, 0.4) || !ternNear(p, 0.6) {
+		t.Errorf("dark alphas = %v %v, want 0.4 0.6", s, p)
 	}
 	// Light lifts each halfway toward opaque (Tern's perceptual lift).
-	if r, s, p, c := glassSurfaceAlphas(cfg, false); !ternNear(r, 0.7) || !ternNear(s, 0.8) || !ternNear(p, 0.8) || !ternNear(c, 0.7) {
-		t.Errorf("light alphas = %v %v %v %v", r, s, p, c)
+	if s, p := glassSurfaceAlphas(cfg, false); !ternNear(s, 0.7) || !ternNear(p, 0.8) {
+		t.Errorf("light alphas = %v %v, want 0.7 0.8", s, p)
 	}
 	// Clear follows the same math as glass.
 	cfg.Material = WindowMaterialClear
-	if r, s, p, c := glassSurfaceAlphas(cfg, true); !ternNear(r, 0.4) || !ternNear(s, 0.6) || !ternNear(p, 0.6) || !ternNear(c, 0.4) {
-		t.Errorf("clear dark alphas = %v %v %v %v", r, s, p, c)
+	if s, p := glassSurfaceAlphas(cfg, true); !ternNear(s, 0.4) || !ternNear(p, 0.6) {
+		t.Errorf("clear dark alphas = %v %v, want 0.4 0.6", s, p)
 	}
 	// Out-of-range opacities clamp to 0..1 before the lift.
 	wild := WindowAppearance{Material: WindowMaterialClear, Opacity: 3, PaneOpacity: -1}
-	if r, s, p, c := glassSurfaceAlphas(wild, true); !ternNear(r, 1) || !ternNear(s, 0) || !ternNear(p, 0) || !ternNear(c, 1) {
-		t.Errorf("wild dark alphas = %v %v %v %v", r, s, p, c)
+	if s, p := glassSurfaceAlphas(wild, true); !ternNear(s, 1) || !ternNear(p, 0) {
+		t.Errorf("wild dark alphas = %v %v, want 1 0", s, p)
 	}
-	if r, s, _, _ := glassSurfaceAlphas(wild, false); !ternNear(r, 1) || !ternNear(s, 0.5) {
-		t.Errorf("wild light alphas = %v %v", r, s)
+	if s, p := glassSurfaceAlphas(wild, false); !ternNear(s, 1) || !ternNear(p, 0.5) {
+		t.Errorf("wild light alphas = %v %v, want 1 0.5", s, p)
 	}
 }
 
@@ -103,7 +108,7 @@ func TestTernGlassSettingsDefaults(t *testing.T) {
 			t.Errorf("settingsDefaults[%q] = %v (%v), want %v", k, got, ok, v)
 		}
 	}
-	if glassDefaults.Material != WindowMaterialSolid || glassDefaults.Opacity != 0.72 || glassDefaults.PaneOpacity != 0.82 || glassDefaults.Blur != 48 || glassDefaults.Frost != 0.5 {
+	if glassDefaults.Material != WindowMaterialSolid || glassDefaults.Opacity != 0.72 || glassDefaults.PaneOpacity != 0.80 || glassDefaults.Blur != 48 || glassDefaults.Frost != 0.5 {
 		t.Errorf("glassDefaults = %+v", glassDefaults)
 	}
 }
@@ -140,16 +145,21 @@ func TestTernGlassPalette(t *testing.T) {
 	}
 	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "clear", "paneOpacity": float64(60), "windowOpacity": float64(50)}}
 	cfg := a.windowAppearance()
-	_, sidebarA, paneA, _ := glassSurfaceAlphas(cfg, true)
+	sidebarA, paneA := glassSurfaceAlphas(cfg, true)
 	q := a.glassPalette(raw)
 	if q == raw {
 		t.Fatal("glass material must return a palette copy")
 	}
-	if !ternNear(float32(q.Background.A)/255, paneA) {
+	if math.Abs(float64(float32(q.Background.A)/255-paneA)) > 1.0/255 {
 		t.Errorf("pane alpha = %d, want ~%v", q.Background.A, paneA)
 	}
-	if !ternNear(float32(q.Sidebar.A)/255, sidebarA) {
+	if math.Abs(float64(float32(q.Sidebar.A)/255-sidebarA)) > 1.0/255 {
 		t.Errorf("sidebar alpha = %d, want ~%v", q.Sidebar.A, sidebarA)
+	}
+	// Cards, code blocks, popovers and bubbles stay opaque so they do not
+	// compound over the pane alpha.
+	if q.Card != raw.Card || q.CodeBlockBg != raw.CodeBlockBg || q.Popover != raw.Popover || q.ChatUserBg != raw.ChatUserBg {
+		t.Error("inner surfaces must stay opaque")
 	}
 	// Text, icons and code ink stay opaque.
 	if q.Foreground != raw.Foreground || q.CardForeground != raw.CardForeground || q.MutedForeground != raw.MutedForeground {
@@ -254,14 +264,10 @@ func TestTernGlassSync(t *testing.T) {
 }
 
 func TestTernGlassRender(t *testing.T) {
-	glassTree := map[string]any{"ui": map[string]any{
-		"windowMaterial": "clear", "windowOpacity": float64(50), "paneOpacity": float64(60),
-		"windowBlur": float64(48), "glassFrost": float64(50),
-	}}
-	build := func(material string, vib bool, dark bool) *ui.Tester {
+	build := func(material string, opacity, paneOpacity float64, vib bool, dark bool) *ui.Tester {
 		a, _ := liveApp()
 		a.settingsTree = map[string]any{"ui": map[string]any{
-			"windowMaterial": material, "windowOpacity": float64(50), "paneOpacity": float64(60),
+			"windowMaterial": material, "windowOpacity": opacity, "paneOpacity": paneOpacity,
 			"windowBlur": float64(48), "glassFrost": float64(50),
 		}}
 		a.handleEvent(ev("message_added", mustMsg("u1", "user", "hello glass", 0)))
@@ -276,10 +282,9 @@ func TestTernGlassRender(t *testing.T) {
 		}
 		return tt
 	}
-	_ = glassTree
 
 	// Solid: the root and panes keep opaque fills.
-	solid := build("solid", false, false)
+	solid := build("solid", 50, 60, false, false)
 	img := solid.Image()
 	if img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
 		t.Fatal("solid frame empty")
@@ -294,7 +299,7 @@ func TestTernGlassRender(t *testing.T) {
 
 	// Clear with vibrancy: the root is transparent and the pane/sidebar
 	// show translucent, while text stays opaque.
-	glass := build("clear", true, true)
+	glass := build("clear", 50, 60, true, true)
 	if !glass.HasText("hello glass") {
 		t.Fatalf("user text not rendered: %v", glass.Texts())
 	}
@@ -335,7 +340,7 @@ func TestTernGlassRender(t *testing.T) {
 	}
 
 	// Glass material (the Liquid Glass path) is translucent too.
-	liquid := build("glass", true, false)
+	liquid := build("glass", 50, 60, true, false)
 	if !liquid.HasText("hello glass") {
 		t.Fatalf("glass material text not rendered: %v", liquid.Texts())
 	}
@@ -351,4 +356,196 @@ func TestTernGlassRender(t *testing.T) {
 	if ltrans == 0 {
 		t.Fatal("liquid glass frame has no translucent pixels: root stayed opaque")
 	}
+
+	// Default dark (opacity 72, pane opacity 80): panes replace the window
+	// tint, so the main pane lands near 0.80 alpha, not the compounded
+	// ~0.95. The sidebar carries the window opacity (~0.72).
+	defDark := build("clear", glassDefaultOpacity, glassDefaultPaneOpacity, true, true)
+	dimg := defDark.Image()
+	paneA := modeAlpha(dimg, 1000, 150, 1180, 600)
+	sideA := modeAlpha(dimg, 5, 450, 200, 750)
+	if paneA < 195 || paneA > 210 { // 0.80 = 204
+		t.Errorf("default dark main pane alpha = %d, want ~204 (0.80), not compounded", paneA)
+	}
+	if sideA < 175 || sideA > 192 { // 0.72 = 184
+		t.Errorf("default dark sidebar alpha = %d, want ~184 (0.72)", sideA)
+	}
+
+	// Default light lifts each halfway toward opaque: pane 0.90 (230),
+	// sidebar 0.86 (219), not ~252.
+	defLight := build("clear", glassDefaultOpacity, glassDefaultPaneOpacity, true, false)
+	limg2 := defLight.Image()
+	paneL := modeAlpha(limg2, 1000, 150, 1180, 600)
+	sideL := modeAlpha(limg2, 5, 450, 200, 750)
+	if paneL < 220 || paneL > 238 {
+		t.Errorf("default light main pane alpha = %d, want ~230 (0.90)", paneL)
+	}
+	if sideL < 210 || sideL > 228 {
+		t.Errorf("default light sidebar alpha = %d, want ~219 (0.86)", sideL)
+	}
+
+	// Pane opacity sets the main pane's visible alpha directly.
+	low := build("clear", 70, 40, true, true)
+	if got := modeAlpha(low.Image(), 1000, 150, 1180, 600); got < 95 || got > 110 { // 0.40 = 102
+		t.Errorf("pane opacity 40 main pane alpha = %d, want ~102", got)
+	}
+}
+
+// glassControlsFor hides the window material controls on platforms that
+// cannot apply a material (Linux and the browser) and shows them elsewhere.
+func TestTernGlassControlsPlatforms(t *testing.T) {
+	for goos, want := range map[string]bool{
+		"darwin": true, "windows": true, "linux": false, "js": false,
+	} {
+		if got := glassControlsFor(goos); got != want {
+			t.Errorf("glassControlsFor(%q) = %v, want %v", goos, got, want)
+		}
+	}
+}
+
+// The launch options already know Reduce Transparency and retro themes,
+// so a glass setting does not flash on the first frame.
+func TestTernGlassLaunchFallbacks(t *testing.T) {
+	// Glass launch tree: the window opens with the material and clear
+	// background.
+	a := New()
+	a.themeSetting = "dark"
+	var launch map[string]any
+	if err := json.Unmarshal([]byte(`{"ui":{"windowMaterial":"glass","windowBlur":60}}`), &launch); err == nil {
+		a.gd1TakeTree(launch)
+	}
+	wantVib := mygo.VibrancyGlass
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		wantVib = VbMainVibrancy()
+	}
+	if got := a.MainWindowVibrancy(); got != wantVib {
+		t.Errorf("glass launch vibrancy = %q, want %q", got, wantVib)
+	}
+	if got := a.WindowBackground(); got != "#00000000" {
+		t.Errorf("glass launch background = %q, want clear", got)
+	}
+	if runtime.GOOS == "darwin" {
+		if got := a.MainWindowBlur(); got != 60 {
+			t.Errorf("glass launch blur = %d, want 60", got)
+		}
+	}
+
+	// Retro theme in the prefetched row before any frame: solid launch.
+	r := New()
+	r.themeSetting = "light"
+	var retro map[string]any
+	if err := json.Unmarshal([]byte(`{"themeConfig":{"lightTheme":"win98"},"ui":{"windowMaterial":"glass","windowBlur":60}}`), &retro); err == nil {
+		r.gd1TakeTree(retro)
+	}
+	if !r.launchRetro() {
+		t.Fatal("prefetched win98 theme not detected as retro")
+	}
+	if got := r.MainWindowVibrancy(); got != VbMainVibrancy() {
+		t.Errorf("retro launch vibrancy = %q, want base %q", got, VbMainVibrancy())
+	}
+	if got := r.MainWindowBlur(); got != 0 {
+		t.Errorf("retro launch blur = %d, want 0", got)
+	}
+	if got := r.WindowBackground(); got == "#00000000" {
+		t.Error("retro launch window background must stay opaque")
+	}
+	if opts := r.settingsWindowOptions("Settings", false); opts.Vibrancy != mygo.VibrancyNone || opts.BackgroundBlur != 0 || opts.BackgroundColor == "#00000000" {
+		t.Errorf("retro settings window opts = %+v", opts)
+	}
+
+	// System Reduce Transparency read before the first frame: solid too.
+	rt := New()
+	rt.glassSystemRT, rt.glassSystemKnown = true, true
+	rt.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "glass", "windowBlur": float64(60)}}
+	if got := rt.MainWindowVibrancy(); got != VbMainVibrancy() {
+		t.Errorf("reduce-transparency launch vibrancy = %q, want base %q", got, VbMainVibrancy())
+	}
+	if got := rt.MainWindowBlur(); got != 0 {
+		t.Errorf("reduce-transparency launch blur = %d, want 0", got)
+	}
+	if got := rt.WindowBackground(); got == "#00000000" {
+		t.Error("reduce-transparency launch window background must stay opaque")
+	}
+}
+
+// The Settings window asks Windows to open without a redirection bitmap
+// (BackdropReady) so switching to glass while it is open takes effect
+// without reopening it.
+func TestTernGlassSettingsWindowOptions(t *testing.T) {
+	a := New()
+	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "glass", "windowBlur": float64(60)}}
+	opts := a.settingsWindowOptions("Settings", true)
+	if !opts.BackdropReady {
+		t.Error("Settings window must be created BackdropReady for live glass switching on Windows")
+	}
+	if opts.BackgroundColor != "#00000000" {
+		t.Errorf("glass settings background = %q, want clear", opts.BackgroundColor)
+	}
+	wantVib := mygo.VibrancyGlass
+	if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+		wantVib = mygo.VibrancyNone
+	}
+	if opts.Vibrancy != wantVib {
+		t.Errorf("glass settings vibrancy = %q, want %q", opts.Vibrancy, wantVib)
+	}
+	if runtime.GOOS == "darwin" && opts.BackgroundBlur != 60 {
+		t.Errorf("glass settings blur = %d, want 60", opts.BackgroundBlur)
+	}
+	// Solid keeps the existing settings background and no material.
+	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "solid"}}
+	solid := a.settingsWindowOptions("Settings", true)
+	if solid.Vibrancy != mygo.VibrancyNone || solid.BackgroundBlur != 0 {
+		t.Errorf("solid settings material = %q blur %d, want none/0", solid.Vibrancy, solid.BackgroundBlur)
+	}
+	if solid.BackgroundColor != "light-dark(#ffffff, #282c34)" {
+		t.Errorf("solid settings background = %q", solid.BackgroundColor)
+	}
+	if !solid.BackdropReady {
+		t.Error("solid Settings window must still be BackdropReady for the live switch")
+	}
+}
+
+// Settings uses the same non-stacking pane model: its page and sidebar
+// alpha match the main window's defaults (no compounding).
+func TestTernGlassSettingsRender(t *testing.T) {
+	a := New()
+	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "clear"}}
+	a.sw.tab, a.settingsTab = "ui", "ui"
+	tt := ui.NewTester(a.SettingsView, 980, 740)
+	tt.SetDark(true)
+	tt.SetVibrancy(true)
+	for range 4 {
+		tt.Advance(200 * time.Millisecond)
+		tt.Frame()
+	}
+	img := tt.Image()
+	page := modeAlpha(img, 900, 120, 976, 700) // page background right of the content
+	side := modeAlpha(img, 4, 300, 180, 700)   // sidebar background
+	if page < 195 || page > 210 {              // 0.80 = 204
+		t.Errorf("Settings dark page alpha = %d, want ~204 (0.80)", page)
+	}
+	if side < 175 || side > 192 { // 0.72 = 184
+		t.Errorf("Settings dark sidebar alpha = %d, want ~184 (0.72)", side)
+	}
+}
+
+// modeAlpha is the most common pixel alpha in a region of a frame.
+func modeAlpha(img *image.RGBA, x0, y0, x1, y1 int) uint8 {
+	counts := map[uint8]int{}
+	b := img.Bounds()
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			if x < b.Min.X || y < b.Min.Y || x >= b.Max.X || y >= b.Max.Y {
+				continue
+			}
+			counts[img.Pix[img.PixOffset(x, y)+3]]++
+		}
+	}
+	best, n := uint8(0), 0
+	for a, c := range counts {
+		if c > n || c == n && a > best {
+			best, n = a, c
+		}
+	}
+	return best
 }

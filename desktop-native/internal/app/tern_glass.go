@@ -31,7 +31,7 @@ const (
 type WindowAppearance struct {
 	Material    WindowMaterial // "solid" (default), "clear", "glass"
 	Opacity     float32        // 0..1, from 0..100% (ui.windowOpacity, default 72)
-	PaneOpacity float32        // 0..1, from 0..100% (ui.paneOpacity, default 82)
+	PaneOpacity float32        // 0..1, from 0..100% (ui.paneOpacity, default 80)
 	Blur        int            // 0..100 pt (ui.windowBlur, default 48)
 	Frost       float32        // 0..1, from 0..100% (ui.glassFrost, default 50)
 }
@@ -46,7 +46,7 @@ const (
 	glassKeyFrost       = "ui.glassFrost"
 
 	glassDefaultOpacity     = 72
-	glassDefaultPaneOpacity = 82
+	glassDefaultPaneOpacity = 80 // Tern's pane model: panes replace the window tint, so the default sits at 0.80 rather than stacking past it
 	glassDefaultBlur        = 48
 	glassDefaultFrost       = 50
 )
@@ -123,14 +123,17 @@ func parseWindowAppearance(tree map[string]any) WindowAppearance {
 	return cfg
 }
 
-// glassSurfaceAlphas resolves the surface opacities for cfg: the root
-// background, sidebar, chat pane and top chrome. Solid is fully opaque.
-// Dark mode uses the opacities as set; light mode lifts each halfway
-// toward opaque (Tern's perceptual lift, picker.rs) so dark text on white
+// glassSurfaceAlphas resolves the surface opacities for cfg: the sidebar
+// (window opacity) and the main pane (pane opacity). Tern's pane model
+// (picker.rs glass_alpha, style.css pane-a): panes replace the window
+// tint instead of stacking over it, so the root is painted transparent
+// under them and each surface carries its own alpha. Solid is fully
+// opaque. Dark mode uses the opacities as set; light mode lifts each
+// halfway toward opaque (Tern's perceptual lift) so dark text on white
 // paper stays legible over pale glass.
-func glassSurfaceAlphas(cfg WindowAppearance, dark bool) (rootA, sidebarA, paneA, chromeA float32) {
+func glassSurfaceAlphas(cfg WindowAppearance, dark bool) (sidebarA, paneA float32) {
 	if cfg.Material == WindowMaterialSolid || cfg.Material == "" {
-		return 1, 1, 1, 1
+		return 1, 1
 	}
 	op := glassClamp(float64(cfg.Opacity), 0, 1)
 	pn := glassClamp(float64(cfg.PaneOpacity), 0, 1)
@@ -140,30 +143,111 @@ func glassSurfaceAlphas(cfg WindowAppearance, dark bool) (rootA, sidebarA, paneA
 		}
 		return float32(a + (1-a)*0.5)
 	}
-	rootA = lift(op)
-	sidebarA = lift(pn)
+	sidebarA = lift(op)
 	paneA = lift(pn)
-	chromeA = lift(op)
 	return
-}
-
-// glassRootAlpha is the root box's tint alpha for cfg.
-func glassRootAlpha(cfg WindowAppearance, dark bool) float32 {
-	rootA, _, _, _ := glassSurfaceAlphas(cfg, dark)
-	return rootA
 }
 
 // effectiveWindowMaterial is m after the fallbacks: retro themes and the
 // system's Reduce Transparency keep opaque surfaces, so nothing becomes
-// unreadable.
+// unreadable. The checks work before the first frame too (launch
+// prefetch), so a glass setting does not flash at launch.
 func (a *App) effectiveWindowMaterial(m WindowMaterial) WindowMaterial {
 	if m != WindowMaterialClear && m != WindowMaterialGlass {
 		return WindowMaterialSolid
 	}
-	if w3On() || a.glassReduceTransparency {
+	if a.retroTheme() || a.glassReduceTransparency || a.glassRT() {
 		return WindowMaterialSolid
 	}
 	return m
+}
+
+// glassControlsFor reports whether the window material controls are shown
+// on goos: Linux and the browser have no window material to apply, so the
+// Settings section hides them rather than showing no-op controls.
+func glassControlsFor(goos string) bool { return goos != "linux" && goos != "js" }
+
+// glassControlsAvailable is glassControlsFor the running platform.
+func glassControlsAvailable() bool { return glassControlsFor(runtime.GOOS) }
+
+// glassSystemReduceTransparency reads the desktop's Reduce Transparency
+// preference from the running app; false where there is none (tests,
+// before the app runs).
+func glassSystemReduceTransparency() (rt bool) {
+	if !mygo.App.IsReady() {
+		return false
+	}
+	defer func() { _ = recover() }()
+	return mygo.Theme.Preferences().ReduceTransparency
+}
+
+// glassSystemDark reads the desktop's dark appearance from the running
+// app; false where there is none.
+func glassSystemDark() (dark bool) {
+	if !mygo.App.IsReady() {
+		return false
+	}
+	defer func() { _ = recover() }()
+	return mygo.Theme.IsDark()
+}
+
+// glassRT is the desktop's Reduce Transparency, read once before the
+// first frame (or from the frame's context afterwards).
+func (a *App) glassRT() bool {
+	if !a.glassSystemKnown {
+		a.glassSystemKnown = true
+		a.glassSystemRT = glassSystemReduceTransparency()
+	}
+	return a.glassSystemRT
+}
+
+// launchDark is the appearance before the first frame has read the
+// palette: the forced theme, else the system's.
+func (a *App) launchDark() bool {
+	if d, forced := themeForced(a.themeSetting); forced {
+		return d
+	}
+	return glassSystemDark()
+}
+
+// launchRetro reports whether the launch theme wears retro chrome, before
+// w3Begin has run: from the saved settings, or the prefetched launch row.
+func (a *App) launchRetro() bool {
+	dark := a.launchDark()
+	key := "lightTheme"
+	if dark {
+		key = "darkTheme"
+	}
+	name := a.tcSchemeName(dark)
+	if a.settingsTree == nil && a.launchTC != nil {
+		if s, _ := a.launchTC[key].(string); s != "" {
+			name = s
+		}
+	}
+	if palRetroThemes[name] {
+		return true
+	}
+	if a.settingsTree == nil && a.launchTC != nil {
+		if m, ok := a.launchTC["styles"].(map[string]any); ok {
+			if st, ok := m[name].(map[string]any); ok {
+				if c, _ := st["chrome"].(string); palRetroThemes[c] {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return a.tcStyleOf(name).chrome != ""
+}
+
+// retroTheme reports whether the current theme draws retro chrome (w3On
+// during a frame, or active before the first frame and in launch
+// option helpers).
+func (a *App) retroTheme() bool {
+	if w3On() {
+		return true
+	}
+	return a.launchRetro()
 }
 
 // windowMaterialVibrancy maps a material to the window's MyGo vibrancy,
@@ -252,25 +336,21 @@ func (a *App) glassOn(c *ui.Context) bool {
 	return c.Vibrancy()
 }
 
-// glassPalette returns p with its background surfaces' alphas modulated
+// glassPalette returns p with its background surface alphas modulated
 // for the active window material, keeping text, icons and code at full
-// contrast. The returned palette is a copy; solid returns p unchanged.
+// contrast. Only the pane and sidebar fills change: cards, code blocks,
+// popovers and bubbles stay opaque so nothing compounds over the pane
+// alpha. The returned palette is a copy; solid returns p unchanged.
 func (a *App) glassPalette(p *theme.Palette) *theme.Palette {
 	cfg := a.windowAppearance()
 	mat := a.effectiveWindowMaterial(cfg.Material)
 	if mat == WindowMaterialSolid {
 		return p
 	}
-	_, sidebarA, paneA, _ := glassSurfaceAlphas(cfg, p.Dark)
+	sidebarA, paneA := glassSurfaceAlphas(cfg, p.Dark)
 	q := *p
 	q.Background = p.Background.Alpha(paneA)
 	q.Sidebar = p.Sidebar.Alpha(sidebarA)
-	q.ChatUserBg = p.ChatUserBg.Alpha(paneA)
-	q.ComposerBg = p.ComposerBg.Alpha(paneA)
-	q.Card = p.Card.Alpha(min(1, paneA+0.06))
-	q.CodeBlockBg = p.CodeBlockBg.Alpha(min(1, paneA+0.12))
-	q.Popover = p.Popover.Alpha(min(1, paneA+0.08))
-	q.SidebarAccent = p.SidebarAccent.Alpha(min(1, sidebarA+0.08))
 	return &q
 }
 

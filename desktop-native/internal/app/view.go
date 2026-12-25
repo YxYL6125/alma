@@ -130,17 +130,18 @@ func (a *App) View(c *ui.Context) {
 	a.w8Tick(c, p)      // w8_shell.go
 	a.w3Begin(p, a.win) // w3_retro.go
 	a.glassReduceTransparency = c.Preferences().ReduceTransparency
+	a.glassSystemRT, a.glassSystemKnown = a.glassReduceTransparency, true
 	vbMica = c.Vibrancy() && !w3On() // vb_window.go: Mica behind the sidebar on Windows 11
 	// Tern glass (tern_glass.go): a translucent window material paints the
-	// root transparent so the blur behind shows through, and modulates the
-	// palette's surface alphas, keeping text and code opaque.
+	// root transparent so the blur behind shows through; panes and sidebar
+	// replace the window tint with their own alpha (no stacking), while
+	// text and code stay opaque.
 	glassOn := a.glassOn(c)
 	vbGlass = glassOn
 	rootFill := vbMicaFill(p.Background, 0)
 	if glassOn {
-		cfg := a.windowAppearance()
-		vbFrost = cfg.Frost
-		rootFill = p.Background.Alpha(glassRootAlpha(cfg, p.Dark))
+		vbFrost = a.windowAppearance().Frost
+		rootFill = ui.Transparent
 		p = a.glassPalette(p)
 		c.Root().Background(ui.Transparent)
 	}

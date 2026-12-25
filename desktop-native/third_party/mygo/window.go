@@ -162,6 +162,12 @@ type WindowOptions struct {
 	// shapes the blur to the window's rounded corners; on Windows 11 it
 	// turns on DWM's acrylic backdrop, whose radius the system fixes.
 	BackgroundBlur int
+	// BackdropReady tells Windows the window may switch to Vibrancy or
+	// BackgroundBlur after creation, as the Settings window does when the
+	// user picks a material: it opens without a redirection bitmap when
+	// Windows 11's system backdrops and DirectComposition are available, so
+	// the switch takes effect without reopening. Other platforms ignore it.
+	BackdropReady bool
 	// CornerRadius rounds a frameless window's corners on macOS, in DIPs,
 	// or a window whose title bar is hidden (TitleBarHidden,
 	// TitleBarHiddenInset): its content and material are cut to them, and
@@ -632,6 +638,7 @@ func (w *Window) platformOptions(o *WindowOptions) *platform.WindowOptions {
 		HideWindowButtons: o.HideWindowButtons,
 		Vibrancy:          string(o.Vibrancy),
 		BackgroundBlur:    min(max(o.BackgroundBlur, 0), 100),
+		BackdropReady:     o.BackdropReady,
 		CornerRadius:      max(o.CornerRadius, 0),
 		Opacity:           o.Opacity,
 		Modal:             o.Modal,

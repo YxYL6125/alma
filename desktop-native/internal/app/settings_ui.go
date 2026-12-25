@@ -238,59 +238,63 @@ func (a *App) settingsUI(c *ui.Context, p *theme.Palette) {
 					}
 				}}))
 			// Window material (tern_glass.go): Tern-style frosted glass. It
-			// applies at once, as the theme does.
-			mat := WindowMaterial(s.str(glassKeyMaterial))
-			if mat != WindowMaterialClear && mat != WindowMaterialGlass {
-				mat = WindowMaterialSolid
-			}
-			a2Mark(c, p, "settings-ui-window-material", sRowOf(c.Key("window-material"), p, sRowSpec{
-				title: T("settings.ui.windowMaterial", "Window Material"),
-				desc:  T("settings.ui.windowMaterialDesc", "How the window shows the desktop behind it"),
-				reset: s.resetFor(glassKeyMaterial),
-				control: func() {
-					if v, ok := sSegmented(c, p, glassKeyMaterial, string(mat), []selOpt{
-						{string(WindowMaterialSolid), T("settings.ui.windowMaterialSolid", "Solid")},
-						{string(WindowMaterialClear), T("settings.ui.windowMaterialClear", "Clear")},
-						{string(WindowMaterialGlass), T("settings.ui.windowMaterialGlass", "Liquid Glass")},
-					}); ok {
-						s.set(glassKeyMaterial, v)
-						a.syncWindowAppearance()
-						if a.win != nil {
-							a.win.Invalidate()
+			// applies at once, as the theme does. Linux and the browser have
+			// no window material to apply, so the whole block is hidden
+			// there rather than showing no-op controls.
+			if glassControlsAvailable() {
+				mat := WindowMaterial(s.str(glassKeyMaterial))
+				if mat != WindowMaterialClear && mat != WindowMaterialGlass {
+					mat = WindowMaterialSolid
+				}
+				a2Mark(c, p, "settings-ui-window-material", sRowOf(c.Key("window-material"), p, sRowSpec{
+					title: T("settings.ui.windowMaterial", "Window Material"),
+					desc:  T("settings.ui.windowMaterialDesc", "How the window shows the desktop behind it"),
+					reset: s.resetFor(glassKeyMaterial),
+					control: func() {
+						if v, ok := sSegmented(c, p, glassKeyMaterial, string(mat), []selOpt{
+							{string(WindowMaterialSolid), T("settings.ui.windowMaterialSolid", "Solid")},
+							{string(WindowMaterialClear), T("settings.ui.windowMaterialClear", "Clear")},
+							{string(WindowMaterialGlass), T("settings.ui.windowMaterialGlass", "Liquid Glass")},
+						}); ok {
+							s.set(glassKeyMaterial, v)
+							a.syncWindowAppearance()
+							if a.win != nil {
+								a.win.Invalidate()
+							}
 						}
-					}
-				}}))
-			if mat != WindowMaterialSolid {
-				// liveSlider is a 0..100 slider that applies while dragged;
-				// unit is "%" or "pt".
-				liveSlider := func(anchor, key, path, title, desc, unit string) {
-					a2Mark(c, p, anchor, sRowOf(c.Key(key), p, sRowSpec{
-						title: title, desc: desc, reset: s.resetFor(path),
-						control: func() {
-							v := s.num(path)
-							ui.Row(c).Gap(sgStep8).AlignItems(ui.Center).Children(func() {
-								ui.Column(c).Width(140).Children(func() {
-									if netSSlider(c, p, key, title, &v, 0, 100, 1) {
-										s.set(path, v)
-										a.syncWindowAppearance()
-										if a.win != nil {
-											a.win.Invalidate()
+					}}))
+				if mat != WindowMaterialSolid {
+					// liveSlider is a 0..100 slider that applies while dragged;
+					// unit is "%" or "pt".
+					liveSlider := func(anchor, key, path, title, desc, unit string) {
+						a2Mark(c, p, anchor, sRowOf(c.Key(key), p, sRowSpec{
+							title: title, desc: desc, reset: s.resetFor(path),
+							control: func() {
+								v := s.num(path)
+								ui.Row(c).Gap(sgStep8).AlignItems(ui.Center).Children(func() {
+									ui.Column(c).Width(140).Children(func() {
+										if netSSlider(c, p, key, title, &v, 0, 100, 1) {
+											s.set(path, v)
+											a.syncWindowAppearance()
+											if a.win != nil {
+												a.win.Invalidate()
+											}
 										}
-									}
+									})
+									ui.Text(c, strconv.FormatFloat(v, 'f', -1, 64)+unit).FontSize(textSm).LineHeight(lhSm).
+										TextColor(p.MutedForeground).Width(42).TextAlign(ui.End)
 								})
-								ui.Text(c, strconv.FormatFloat(v, 'f', -1, 64)+unit).FontSize(textSm).LineHeight(lhSm).
-									TextColor(p.MutedForeground).Width(42).TextAlign(ui.End)
-							})
-						}}))
+							}}))
+					}
+					liveSlider("settings-ui-window-opacity", "window-opacity", glassKeyOpacity, T("settings.ui.windowOpacity", "Window Opacity"), "", "%")
+					liveSlider("settings-ui-pane-opacity", "pane-opacity", glassKeyPaneOpacity, T("settings.ui.paneOpacity", "Pane Opacity"), "", "%")
+					blurTitle, blurDesc := T("settings.ui.windowBlur", "Backdrop Blur"), ""
+					if runtime.GOOS == "windows" {
+						blurDesc = T("settings.ui.windowBlurFixed", "Fixed on Windows")
+					}
+					liveSlider("settings-ui-window-blur", "window-blur", glassKeyBlur, blurTitle, blurDesc, "pt")
+					liveSlider("settings-ui-glass-frost", "glass-frost", glassKeyFrost, T("settings.ui.glassFrost", "Glass Frost"), "", "%")
 				}
-				liveSlider("settings-ui-window-opacity", "window-opacity", glassKeyOpacity, T("settings.ui.windowOpacity", "Window Opacity"), "", "%")
-				liveSlider("settings-ui-pane-opacity", "pane-opacity", glassKeyPaneOpacity, T("settings.ui.paneOpacity", "Pane Opacity"), "", "%")
-				blurTitle, blurDesc := T("settings.ui.windowBlur", "Backdrop Blur"), ""
-				if runtime.GOOS == "windows" {
-					blurDesc = T("settings.ui.windowBlurFixed", "Fixed on Windows")
-				}
-				liveSlider("settings-ui-window-blur", "window-blur", glassKeyBlur, blurTitle, blurDesc, "pt")
-				liveSlider("settings-ui-glass-frost", "glass-frost", glassKeyFrost, T("settings.ui.glassFrost", "Glass Frost"), "", "%")
 			}
 		})
 
