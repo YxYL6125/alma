@@ -72,6 +72,10 @@ type directiveAnimKey struct {
 	at   int
 }
 
+// directiveFgKey keys the 150ms text color fade of directive controls, as
+// Alma's ghost buttons fade their hover.
+type directiveFgKey struct{}
+
 func (st *viewState) directiveChildren(i int) []int {
 	d := st.doc
 	var out []int
@@ -224,7 +228,7 @@ func (st *viewState) directiveCards(c *ui.Context, panes []directivePane, base s
 	return row.Children(func() {
 		for _, p := range panes {
 			card := ui.Column(c).Basis(basis).Grow(1).Shrink(1).MinWidth(0).
-				Padding(th.em(0.85), th.em(1)).Radius(10).
+				Padding(th.em(0.75), th.em(0.9)).Radius(th.CodeBlockRadius).
 				Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
 			card.Children(func() {
 				if p.title != "" {
@@ -279,12 +283,13 @@ func (st *viewState) directiveTabs(c *ui.Context, panes []directivePane, base sp
 					active := idx == chosen
 					btn := ui.ButtonBase(c).Padding(th.em(0.45), th.em(0.7)).Shrink(0).Cursor(ui.CursorPointer).Label(label)
 					if active {
-						btn.BorderWidth(0, 0, 2, 0).BorderColor(th.Link)
+						btn.BorderWidth(0, 0, 1.5, 0).BorderColor(th.Link)
 					}
 					fg := th.Muted
 					if active || btn.Hovered() {
 						fg = th.Text
 					}
+					fg = btn.AnimateColor(directiveFgKey{}, fg, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 					weight := 500
 					if active {
 						weight = th.StrongWeight
@@ -476,7 +481,7 @@ func (st *viewState) directiveSteps(c *ui.Context, i int, base spanStyle) ui.Ele
 					row.Children(func() {
 						badgeCol := ui.Column(c).Width(21).Shrink(0).AlignItems(ui.Center)
 						badgeCol.Children(func() {
-							badge := ui.Box(c).Size(21, 21).Radius(10.5).Background(tone.Alpha(0.1)).Border(1.5, tone).
+							badge := ui.Box(c).Size(21, 21).Radius(10.5).Background(tone.Alpha(0.06)).Border(1, tone).
 								AlignItems(ui.Center).Justify(ui.Center)
 							badge.Children(func() {
 								ui.Text(c, strconv.Itoa(n)).FontSize(11).FontWeight(600).TextColor(tone).FontFeatures("tnum").Unselectable()
@@ -562,7 +567,7 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 		delta, hasDelta = ternStatDelta(from, value)
 	}
 	tile := ui.Column(c).Basis(max(float32(160), th.em(12))).Grow(1).Shrink(1).MinWidth(0).
-		Padding(th.em(0.75), th.em(0.9)).Radius(10).Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
+		Padding(th.em(0.75), th.em(0.9)).Radius(th.CodeBlockRadius).Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
 	tile.Children(func() {
 		if firstID >= 0 {
 			st.note(tile.ID(), firstID, -1)
@@ -573,12 +578,11 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 					st.note(el.ID(), firstID, -1)
 				}
 				if value != "" {
-					el := ui.Text(c, value).FontSize(th.em(1.6)).FontWeight(th.StrongWeight).TextColor(th.Text).FontFeatures("tnum")
+					el := ui.Text(c, value).FontSize(th.em(1.4)).FontWeight(th.StrongWeight).TextColor(th.Text).FontFeatures("tnum")
 					st.note(el.ID(), firstID, -1)
 				}
 				if hasDelta {
-					el := ui.Text(c, ternDeltaText(delta)).FontSize(th.em(0.8)).TextColor(th.Muted).FontFeatures("tnum").
-						Background(th.Text.Alpha(0.07)).Radius(999).Padding(th.em(0.1), th.em(0.45))
+					el := ui.Text(c, ternDeltaText(delta)).FontSize(th.em(0.8)).TextColor(th.Muted).FontFeatures("tnum")
 					st.note(el.ID(), firstID, -1)
 				}
 			})

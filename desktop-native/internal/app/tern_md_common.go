@@ -73,43 +73,54 @@ func ternSeriesColors(p *theme.Palette) []ui.Color {
 	}
 }
 
+// ternFigureFrame is Alma's native code block surface (a.codeBlock):
+// CodeBlockBg, a 1px CodeBlockEdge hairline and radiusXl corners.
 func ternFigureFrame(c *ui.Context, p *theme.Palette) ui.Element {
-	r := p.Radius
-	if r < 10 {
-		r = 10
-	}
 	return ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Background(p.CodeBlockBg).
-		Border(1, p.CodeBlockEdge).Radius(r).Clip()
+		Border(1, p.CodeBlockEdge).Radius(radiusXl).Clip()
 }
 
+// ternFigureHeader is the 27px header of Alma's code block: an 11px muted
+// title over a hairline, the buttons coming after it.
 func ternFigureHeader(c *ui.Context, p *theme.Palette, title string) ui.Element {
-	row := ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(6, 10).
+	row := ui.Row(c).Height(27).PaddingStart(10).PaddingEnd(3.25).Gap(4.875).AlignItems(ui.Center).
 		BorderWidth(0, 0, 1, 0).BorderColor(p.CodeBlockEdge)
 	row.Children(func() {
-		ui.Text(c, title).FontSize(12).FontWeight(600).TextColor(p.Foreground).Unselectable()
+		ui.Text(c, title).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).
+			SingleLine().Ellipsis("…").Unselectable()
 		ui.Spacer(c)
 	})
 	return row
 }
 
+// ternHeaderButton is Alma's ghostIcon button (view.go ghostIcon): a 19.5px
+// square holding a muted 11.4px icon, hover bg-muted over a 120ms color
+// fade, with the label kept as tooltip and accessible name. A nil icon is
+// the small text toggle (Unified/Split), styled the same.
 func ternHeaderButton(c *ui.Context, p *theme.Palette, icon *ui.SVG, label string, active, disabled bool) bool {
-	b := ui.ButtonBase(c).Padding(3.25, 6.5).Radius(5).Gap(3.25).AlignItems(ui.Center).
-		Label(label).Tooltip(label).Disabled(disabled)
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).Disabled(disabled).
+		AlignItems(ui.Center).Justify(ui.Center)
+	if icon != nil {
+		b.Size(19.5, 19.5).Radius(radiusXs)
+	} else {
+		b.Padding(2, 6).Radius(radiusXs).Gap(3.25)
+	}
 	fg := p.MutedForeground
 	if active || b.Hovered() && !disabled {
 		fg = p.Foreground
 	}
-	if active {
+	if active || b.Hovered() && !disabled {
 		b.Background(p.Muted)
-	} else if b.Hovered() && !disabled {
-		b.Background(p.Muted.Alpha(0.6))
 	}
 	if disabled {
 		b.Opacity(0.4)
 	}
+	b.Transition(colorFade(hoverDuration))
+	fg = fadeColor(b, fgKey{}, fg, hoverDuration)
 	b.Children(func() {
 		if icon != nil {
-			ui.Icon(c, icon).Size(11.5, 11.5).TextColor(fg)
+			ui.Icon(c, icon).Size(11.4, 11.4).TextColor(fg)
+			return
 		}
 		ui.Text(c, label).FontSize(11).TextColor(fg).Unselectable()
 	})
