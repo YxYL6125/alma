@@ -565,7 +565,7 @@ func ternDotEmitMermaid(g *ternDotGraph) string {
 
 func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		mer, ok := ternDotToMermaid(b.Code())
+		mer, ok := ternDotMermaidCached(b.Code())
 		if !ok {
 			ternFallbackCode(c, b, fallback)
 			return

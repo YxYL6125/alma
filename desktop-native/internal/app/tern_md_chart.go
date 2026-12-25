@@ -339,7 +339,7 @@ func ternParseScatter(root map[string]any) ([]ternChartPoint, bool) {
 
 func (a *App) ternChartBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		spec, ok := ternParseChart(b.Code())
+		spec, ok := ternParseChartCached(b.Code())
 		if !ok {
 			ternFallbackCode(c, b, fallback)
 			return

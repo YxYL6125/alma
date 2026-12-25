@@ -192,10 +192,9 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 	}
 	o.Badge = func(tag, note string, size float32) (ui.Span, bool) {
 		if strings.EqualFold(tag, "INFERENCE") {
-			tone := ternWarning(p)
 			return ui.Span{
-				Text: "◈ INFERENCE", Font: theme.FontMono, Size: size * 0.86, Weight: 600,
-				Color: tone, Background: tone.Alpha(0.14), Radius: 999, BackgroundPadding: 2,
+				Text: "INFERENCE", Font: theme.FontMono, Size: size * 0.82, Weight: 500,
+				Color: p.MutedForeground, Background: p.Muted, Radius: 3, BackgroundPadding: 1.5,
 			}, true
 		}
 		if note != "" {
@@ -213,8 +212,8 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 			return ui.Span{}, false
 		}
 		return ui.Span{
-			Text: tag, Font: theme.FontMono, Size: size * 0.84, Weight: 600,
-			Color: tone, Background: tone.Alpha(0.14), Radius: 999, BackgroundPadding: 2,
+			Text: tag, Font: theme.FontMono, Size: size * 0.82, Weight: 500,
+			Color: tone, Background: tone.Alpha(0.1), Radius: 3, BackgroundPadding: 1.5,
 		}, true
 	}
 	o.CopyCode = true

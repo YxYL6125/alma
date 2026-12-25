@@ -314,6 +314,19 @@ func ternDiffTone(p *theme.Palette, kind byte) ui.Color {
 	return p.Foreground
 }
 
+// ternDiffLineTint is an added or removed line's row wash: the exact tints
+// hdcDiff gives the Edit tool's diff (hdc_items.go), so Tern diffs read
+// like Alma's own.
+func ternDiffLineTint(kind byte) ui.Color {
+	switch kind {
+	case '+':
+		return ui.Hex("#87ae8d").Alpha(0.15)
+	case '-':
+		return ui.Hex("#b17d78").Alpha(0.15)
+	}
+	return ui.Color{}
+}
+
 func ternDiffSpans(text string, start, end int, tone ui.Color, p *theme.Palette) []ui.Span {
 	if start < 0 || end <= start || start >= len(text) {
 		return []ui.Span{{Text: text, Font: theme.FontMono, Size: 12, Color: p.Foreground}}
@@ -335,7 +348,7 @@ func ternDiffSpans(text string, start, end int, tone ui.Color, p *theme.Palette)
 
 func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		files := ternParseDiff(b.Info, b.Code())
+		files := ternParseDiffCached(b.Info, b.Code())
 		if len(files) == 0 {
 			ternFallbackCode(c, b, fallback)
 			return
@@ -358,21 +371,27 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 					section.BorderWidth(1, 0, 0, 0).BorderColor(p.CodeBlockEdge)
 				}
 				section.Children(func() {
-					head := ui.Row(c).AlignItems(ui.Center).Gap(6).Padding(6, 10).
+					head := ui.Row(c).Height(27).AlignItems(ui.Center).Gap(4.875).PaddingStart(10).PaddingEnd(3.25).
 						BorderWidth(0, 0, 1, 0).BorderColor(p.CodeBlockEdge)
 					head.Children(func() {
 						name := file.path
 						if name == "" {
 							name = "diff"
 						}
-						chip := ui.ButtonBase(c).Padding(2, 5).Radius(5).Gap(4).AlignItems(ui.Center).
-							Background(p.Muted).Border(1, p.Border).Label(name)
+						chip := ui.ButtonBase(c).Padding(2, 4).Radius(radiusXs).Gap(4).AlignItems(ui.Center).Label(name)
 						if file.path != "" {
 							chip.Cursor(ui.CursorPointer)
 						}
+						fg := p.MutedForeground
+						if file.path != "" && chip.Hovered() {
+							chip.Background(p.Muted)
+							fg = p.Foreground
+						}
+						chip.Transition(colorFade(hoverDuration))
+						fg = fadeColor(chip, fgKey{}, fg, hoverDuration)
 						chip.Children(func() {
-							ui.Icon(c, ternIcFile).Size(12, 12).TextColor(p.MutedForeground)
-							ui.Text(c, name).Font(theme.FontMono).FontSize(11.5).TextColor(p.Foreground).Unselectable()
+							ui.Icon(c, ternIcFile).Size(12, 12).TextColor(fg)
+							ui.Text(c, name).Font(theme.FontMono).FontSize(11).TextColor(fg).Unselectable()
 						})
 						if chip.Clicked() && file.path != "" && a != nil {
 							a.tsOpenFileRef(file.path)
@@ -452,12 +471,12 @@ func ternDiffUnified(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk te
 		})
 	}
 	for _, line := range hunk.lines {
-		bg := ui.Color{}
+		bg := ternDiffLineTint(line.kind)
 		sign := byte(' ')
 		if line.kind == '+' {
-			bg, sign = ternSuccess(p).Alpha(0.14), '+'
+			sign = '+'
 		} else if line.kind == '-' {
-			bg, sign = ternDanger(p).Alpha(0.14), '-'
+			sign = '-'
 		} else if line.kind == '\\' {
 			bg = p.Muted.Alpha(0.45)
 		}
@@ -471,12 +490,12 @@ func ternDiffCell(c *ui.Context, p *theme.Palette, file ternDiffFile, line *tern
 		col.Background(p.Muted.Alpha(0.25)).Height(22)
 		return col
 	}
-	bg := ui.Color{}
+	bg := ternDiffLineTint(class)
 	sign := byte(' ')
 	if class == '+' {
-		bg, sign = ternSuccess(p).Alpha(0.14), '+'
+		sign = '+'
 	} else if class == '-' {
-		bg, sign = ternDanger(p).Alpha(0.14), '-'
+		sign = '-'
 	}
 	col.Background(bg)
 	col.Children(func() {

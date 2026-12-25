@@ -170,3 +170,120 @@ func BenchmarkTernTarget_MarkdownStream120Hz(b *testing.B) {
 		tt.Frame()
 	}
 }
+
+func ternBenchFenceSources() map[string]string {
+	return map[string]string{
+		"chart": `{"kind":"bars","title":"Bars","labels":["A","B","C"],"series":[{"label":"api","values":[10,20,15]},{"label":"web","values":[7,12,9]}]}`,
+		"dot":   "digraph G {\n  a [label=\"API\"];\n  b [label=\"DB\"];\n  a -> b [label=\"uses\"];\n}",
+		"tikz":  `\begin{tikzpicture}\draw (0,0) -- (2,1);\draw[blue, dashed] (0,0) rectangle (1.5,1);\node at (1,1.5) {$x$};\end{tikzpicture}`,
+		"obj":   "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n",
+		"diff":  "--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,3 @@\n context\n-old line\n+new line\n",
+	}
+}
+
+// BenchmarkTernMdFenceParseCached measures one per-frame fence lookup after
+// the parse caches: the work an unchanged visible Tern block does each frame.
+// The -uncached pairs show what those frames did before the caches.
+func BenchmarkTernMdFenceParseCached(b *testing.B) {
+	src := ternBenchFenceSources()
+	checks := map[string]func(uncached bool){
+		"chart": func(u bool) {
+			var spec *ternChartSpec
+			var ok bool
+			if u {
+				spec, ok = ternParseChart(src["chart"])
+			} else {
+				spec, ok = ternParseChartCached(src["chart"])
+			}
+			if !ok || spec == nil {
+				b.Fatal("chart parse failed")
+			}
+		},
+		"dot": func(u bool) {
+			var mer string
+			var ok bool
+			if u {
+				mer, ok = ternDotToMermaid(src["dot"])
+			} else {
+				mer, ok = ternDotMermaidCached(src["dot"])
+			}
+			if !ok || mer == "" {
+				b.Fatal("dot transpile failed")
+			}
+		},
+		"tikz": func(u bool) {
+			var svg string
+			var ok bool
+			if u {
+				svg, ok = ternTikzRender(src["tikz"])
+			} else {
+				svg, ok = ternTikzRenderCached(src["tikz"])
+			}
+			if !ok || svg == "" {
+				b.Fatal("tikz render failed")
+			}
+		},
+		"3d": func(u bool) {
+			var m *ternMesh
+			var ok bool
+			if u {
+				m, ok = ternParseMesh("obj", src["obj"])
+			} else {
+				m, ok = ternParseMeshCached("obj", src["obj"])
+			}
+			if !ok || m == nil {
+				b.Fatal("mesh parse failed")
+			}
+		},
+		"diff": func(u bool) {
+			var files []ternDiffFile
+			if u {
+				files = ternParseDiff("", src["diff"])
+			} else {
+				files = ternParseDiffCached("", src["diff"])
+			}
+			if len(files) == 0 {
+				b.Fatal("diff parse failed")
+			}
+		},
+	}
+	for _, name := range []string{"chart", "dot", "tikz", "3d", "diff"} {
+		check := checks[name]
+		b.Run(name, func(b *testing.B) {
+			check(false) // warm the cache
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				check(false)
+			}
+		})
+		b.Run(name+"-uncached", func(b *testing.B) {
+			check(true)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				check(true)
+			}
+		})
+	}
+}
+
+// BenchmarkTernMdFenceFrame measures rebuilding a view with every Tern
+// fence kind per frame, warm (as while scrolling a thread or idle).
+func BenchmarkTernMdFenceFrame(b *testing.B) {
+	a := New()
+	defer a.Close()
+	p := paletteLight
+	s := a.msgMarkdown(p)
+	src := ternBenchFenceSources()
+	md := "# Tern blocks\n\n```chart\n" + src["chart"] + "\n```\n\n```dot\n" + src["dot"] + "\n```\n\n```tikz\n" + src["tikz"] + "\n```\n\n```obj\n" + src["obj"] + "```\n\n```diff\n" + src["diff"] + "```\n"
+	tt := ui.NewTester(func(c *ui.Context) {
+		markdown.View(c, md, &s.prose)
+	}, 760, 1400)
+	tt.Frame() // warm the caches and the view's state
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		tt.Frame()
+	}
+}
