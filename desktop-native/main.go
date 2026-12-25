@@ -88,6 +88,8 @@ func main() {
 		}
 		a.Gd1LaunchTheme(launchSettings()) // gd1_launch_theme.go: open in Alma's theme, not the system's
 		opts.BackgroundColor = a.WindowBackground()
+		opts.Vibrancy = a.MainWindowVibrancy() // tern_glass.go: the user's window material
+		opts.BackgroundBlur = a.MainWindowBlur()
 		opensLocal := a.Gd1OpensLocal()
 		if opensLocal && a.StartMinimized(launchSettings()) { // menus_a3.go: Start minimized
 			opensLocal = false // shown (or minimized) by the launch, not at once
@@ -101,6 +103,8 @@ func main() {
 			o := opts
 			o.Content = ui.View(a.View)
 			o.BackgroundColor = a.WindowBackground()
+			o.Vibrancy = a.MainWindowVibrancy()
+			o.BackgroundBlur = a.MainWindowBlur()
 			return mygo.NewWindow(o)
 		})
 		a.Attach(win)

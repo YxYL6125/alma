@@ -153,7 +153,8 @@ func nwOptions(k *App, from *mygo.Window) mygo.WindowOptions {
 		HideWindowButtons:    runtime.GOOS != "darwin",
 		BackgroundColor:      k.WindowBackground(),
 		CornerRadius:         VbWindowCornerRadius(),
-		Vibrancy:             VbMainVibrancy(),
+		Vibrancy:             k.MainWindowVibrancy(), // tern_glass.go: the user's window material
+		BackgroundBlur:       k.MainWindowBlur(),
 		Content:              ui.View(k.View),
 	}
 	if from != nil && !from.IsDestroyed() {

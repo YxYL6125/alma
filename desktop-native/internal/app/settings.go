@@ -333,7 +333,9 @@ func (a *App) openSettingsWindow() {
 		opts := mygo.WindowOptions{
 			Title: title, Width: 980, Height: 740, MinWidth: 600, MinHeight: 640,
 			TitleBarStyle:   mygo.TitleBarHidden,
-			BackgroundColor: "light-dark(#ffffff, #282c34)",
+			BackgroundColor: a.settingsWindowBackground(),
+			Vibrancy:        a.SettingsWindowVibrancy(),
+			BackgroundBlur:  a.MainWindowBlur(),
 			CornerRadius:    VbWindowCornerRadius(), // SettingsWindow.tsx rounded-[26px] on macOS
 			Content:         ui.View(a.SettingsView),
 			// Its size and place are kept, as the main window's are; and off
@@ -476,7 +478,7 @@ var settingsDefaults = map[string]any{
 	"general.appIcon":      "default",
 	"general.windowsShell": "auto",
 
-	"general.herdrNewWorkspacesOnTui": false, // send-skill.ts newWorkspacesOnTui: Herdr Core first
+	"general.herdrNewWorkspacesOnTui": false,   // send-skill.ts newWorkspacesOnTui: Herdr Core first
 	hiddenFeaturesPath:                []any{}, // features_shown.go: everything shows
 
 	"general.chatNotifications":   true,   // d1_herdr_notify.go: default on (Discord: watsonldac)
@@ -605,6 +607,7 @@ func (a *App) applySettings(tree map[string]any) {
 	if a.win != nil {
 		a.win.Invalidate()
 	}
+	a.syncWindowAppearance() // tern_glass.go: apply a changed window material
 }
 
 // ---- view ----
@@ -637,6 +640,17 @@ func (a *App) SettingsView(c *ui.Context) {
 	a.uiSApply(c)
 	s := &a.sw
 	a.w3Begin(p, s.win) // w3_retro.go
+	a.glassReduceTransparency = c.Preferences().ReduceTransparency
+	// Tern glass (tern_glass.go): Settings uses the same translucent
+	// material as the main window, root painted transparent.
+	glassOn := a.glassOn(c)
+	vbGlass = glassOn
+	if glassOn {
+		vbFrost = a.windowAppearance().Frost
+		p = a.glassPalette(p)
+		c.Root().Background(ui.Transparent)
+	}
+	a.syncWindowAppearance()
 	s.begin(a.swTree())
 	if s.tab == "" {
 		s.tab = a.settingsTab

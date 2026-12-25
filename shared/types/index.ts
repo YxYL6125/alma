@@ -160,6 +160,13 @@ export interface AppSettings {
             style: 'edc' | 'single' | 'double' | 'engage' | 'triple' | 'soft';
             strength: 'weak' | 'medium' | 'strong';
         };
+        // Tern-style window glass (desktop-native/internal/app/tern_glass.go):
+        // solid (default), clear, or Liquid Glass; percentages 0..100, blur 0..100 pt
+        windowMaterial?: 'solid' | 'clear' | 'glass';
+        windowOpacity?: number;
+        paneOpacity?: number;
+        windowBlur?: number;
+        glassFrost?: number;
     };
 
     // Network settings
