@@ -580,26 +580,18 @@ func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *mar
 			return *newTernFigureState()
 		})
 		box.Children(func() {
-			head := ternFigureHeader(c, p, "Graphviz")
+			head := ternFigureHeaderTagged(c, p, "Graphviz", "DOT")
 			head.Children(func() {
-				if ternHeaderButton(c, p, ternIcZoomOut, "Zoom out", false, st.zoom <= 0.25) {
-					st.zoom = max(float32(0.25), st.zoom-0.25)
-				}
-				if ternHeaderButton(c, p, ternIcZoomIn, "Zoom in", false, st.zoom >= 4) {
-					st.zoom = min(float32(4), st.zoom+0.25)
-				}
-				if ternHeaderButton(c, p, ternIcReset, "Reset", false, st.zoom == 1 && st.panX == 0 && st.panY == 0) {
-					st.zoom, st.panX, st.panY = 1, 0, 0
-				}
-				if ternHeaderButton(c, p, ternIcSource, "Source", st.source, false) {
-					st.source = !st.source
+				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.source)
+				if prev && st.source {
+					st.source = false
 					c.Invalidate()
 				}
-				icon := ternIcCopy
-				if ternCopied(c, st) {
-					icon = ternIcCheck
+				if src && !st.source {
+					st.source = true
+					c.Invalidate()
 				}
-				if ternHeaderButton(c, p, icon, "Copy", false, false) {
+				if ternCopyButton(c, p, ternCopied(c, st)) {
 					ternCopyAction(c, b, st)
 				}
 			})
@@ -607,23 +599,39 @@ func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *mar
 				ternSourceBody(c, b)
 				return
 			}
-			canvas := ternFigureCanvas(c, p, "Graphviz diagram", 300)
-			azZoomInput(canvas, &st.zoom, 0.25, 4, 0.25, true)
-			if dx, dy, ok := canvas.Dragged(); ok {
-				st.panX += dx
-				st.panY += dy
-			}
-			if canvas.Pressed() {
-				canvas.Cursor(ui.CursorGrabbing)
-			}
-			canvas.Draw(func(pt *ui.Painter, r ui.Rect) {
-				fit := min((r.W-24)/d.w, (r.H-24)/d.h, float32(1))
-				if fit <= 0 {
-					fit = 1
+			stage := ui.Box(c).AlignSelf(ui.Stretch).MinWidth(0).Height(300).Clip()
+			stage.Children(func() {
+				canvas := ternFigureCanvas(c, p, "Graphviz diagram", 300)
+				azZoomInput(canvas, &st.zoom, 0.25, 4, 0.25, true)
+				if dx, dy, ok := canvas.Dragged(); ok {
+					st.panX += dx
+					st.panY += dy
 				}
-				s := fit * st.zoom
-				pt.Transform(ui.Scaling(s, s).Then(ui.Translation(st.panX, st.panY)), r.X+r.W/2, r.Y+r.H/2, func() {
-					d.draw(pt, r.X+r.W/2-d.w/2, r.Y+r.H/2-d.h/2)
+				if canvas.Pressed() {
+					canvas.Cursor(ui.CursorGrabbing)
+				}
+				canvas.Draw(func(pt *ui.Painter, r ui.Rect) {
+					fit := min((r.W-28)/d.w, (r.H-28)/d.h, float32(1))
+					if fit <= 0 {
+						fit = 1
+					}
+					s := fit * st.zoom
+					pt.Transform(ui.Scaling(s, s).Then(ui.Translation(st.panX, st.panY)), r.X+r.W/2, r.Y+r.H/2, func() {
+						d.draw(pt, r.X+r.W/2-d.w/2, r.Y+r.H/2-d.h/2)
+					})
+				})
+				ternFloatingHUD(c, p).Children(func() {
+					if ternHeaderButton(c, p, ternIcZoomOut, "Zoom out", false, st.zoom <= 0.25) {
+						st.zoom = max(float32(0.25), st.zoom-0.25)
+					}
+					ui.Text(c, fmt.Sprintf("%d%%", int(st.zoom*100+0.5))).Font(theme.FontMono).FontSize(10.5).
+						TextColor(p.MutedForeground).FontFeatures("tnum").Padding(0, 4).Unselectable()
+					if ternHeaderButton(c, p, ternIcZoomIn, "Zoom in", false, st.zoom >= 4) {
+						st.zoom = min(float32(4), st.zoom+0.25)
+					}
+					if ternHeaderButton(c, p, ternIcReset, "Reset", false, st.zoom == 1 && st.panX == 0 && st.panY == 0) {
+						st.zoom, st.panX, st.panY = 1, 0, 0
+					}
 				})
 			})
 		})

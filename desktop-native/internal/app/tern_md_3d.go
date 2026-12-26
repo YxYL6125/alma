@@ -25,6 +25,8 @@ type ternMesh struct {
 type tern3DState struct {
 	fig        ternFigureState
 	yaw, pitch float32
+	wireframe  bool
+	interacted bool
 }
 
 func ternParseMesh(lang, src string) (*ternMesh, bool) {
@@ -260,21 +262,19 @@ func (a *App) tern3DBlock(p *theme.Palette, lang string, fallback func(c *ui.Con
 			return tern3DState{fig: *newTernFigureState(), yaw: -0.65, pitch: 0.42}
 		})
 		box.Children(func() {
-			head := ternFigureHeader(c, p, strings.ToUpper(lang)+" model")
+			stats := strconv.Itoa(len(m.verts)) + "v · " + strconv.Itoa(len(m.faces)) + "f"
+			head := ternFigureHeaderTagged(c, p, strings.ToUpper(lang)+" model", stats)
 			head.Children(func() {
-				if ternHeaderButton(c, p, ternIcReset, "Reset View", false, false) {
-					st.yaw, st.pitch, st.fig.zoom = -0.65, 0.42, 1
+				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.fig.source)
+				if prev && st.fig.source {
+					st.fig.source = false
 					c.Invalidate()
 				}
-				if ternHeaderButton(c, p, ternIcSource, "Source", st.fig.source, false) {
-					st.fig.source = !st.fig.source
+				if src && !st.fig.source {
+					st.fig.source = true
 					c.Invalidate()
 				}
-				icon := ternIcCopy
-				if ternCopied(c, &st.fig) {
-					icon = ternIcCheck
-				}
-				if ternHeaderButton(c, p, icon, "Copy", false, false) {
+				if ternCopyButton(c, p, ternCopied(c, &st.fig)) {
 					ternCopyAction(c, b, &st.fig)
 				}
 			})
@@ -282,23 +282,43 @@ func (a *App) tern3DBlock(p *theme.Palette, lang string, fallback func(c *ui.Con
 				ternSourceBody(c, b)
 				return
 			}
-			canvas := ternFigureCanvas(c, p, "3D model", 280)
-			azZoomInput(canvas, &st.fig.zoom, 0.5, 3, 0.1, true)
-			if dx, dy, ok := canvas.Dragged(); ok {
-				st.yaw += dx * 0.012
-				st.pitch = max(float32(-1.45), min(float32(1.45), st.pitch+dy*0.012))
-			}
-			if canvas.Pressed() {
-				canvas.Cursor(ui.CursorGrabbing)
-			}
-			canvas.Draw(func(pt *ui.Painter, r ui.Rect) {
-				ternPaintMesh(pt, r, p, m, st.yaw, st.pitch, st.fig.zoom)
+			stage := ui.Box(c).AlignSelf(ui.Stretch).MinWidth(0).Height(290).Clip()
+			stage.Children(func() {
+				canvas := ternFigureCanvas(c, p, "3D model", 290)
+				azZoomInput(canvas, &st.fig.zoom, 0.5, 3, 0.1, true)
+				if dx, dy, ok := canvas.Dragged(); ok {
+					st.yaw += dx * 0.012
+					st.pitch = max(float32(-1.45), min(float32(1.45), st.pitch+dy*0.012))
+					st.interacted = true
+				}
+				if canvas.Pressed() {
+					canvas.Cursor(ui.CursorGrabbing)
+				}
+				canvas.Draw(func(pt *ui.Painter, r ui.Rect) {
+					ternPaintMesh(pt, r, p, m, st.yaw, st.pitch, st.fig.zoom, st.wireframe)
+				})
+				if !st.interacted {
+					ui.Box(c).Absolute().Bottom(10).Left(10).Padding(3, 8).Radius(6).
+						Background(p.Popover.Alpha(0.86)).Border(1, p.Border.Alpha(0.75)).IgnoreInput(true).Children(func() {
+						ui.Text(c, "Drag to orbit · Scroll to zoom").FontSize(10.5).TextColor(p.MutedForeground).Unselectable()
+					})
+				}
+				ternFloatingHUD(c, p).Children(func() {
+					if ternHeaderButton(c, p, ternIcWire, "Wireframe", st.wireframe, false) {
+						st.wireframe = !st.wireframe
+						c.Invalidate()
+					}
+					if ternHeaderButton(c, p, ternIcReset, "Reset View", false, false) {
+						st.yaw, st.pitch, st.fig.zoom = -0.65, 0.42, 1
+						c.Invalidate()
+					}
+				})
 			})
 		})
 	}
 }
 
-func ternPaintMesh(pt *ui.Painter, r ui.Rect, p *theme.Palette, m *ternMesh, yaw, pitch, zoom float32) {
+func ternPaintMesh(pt *ui.Painter, r ui.Rect, p *theme.Palette, m *ternMesh, yaw, pitch, zoom float32, wireframe bool) {
 	cy, sy := float32(math.Cos(float64(yaw))), float32(math.Sin(float64(yaw)))
 	cp, sp := float32(math.Cos(float64(pitch))), float32(math.Sin(float64(pitch)))
 	rot := make([][3]float32, len(m.verts))
@@ -344,25 +364,60 @@ func ternPaintMesh(pt *ui.Painter, r ui.Rect, p *theme.Palette, m *ternMesh, yaw
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].z < out[j].z })
-	scale := min(r.W, r.H) * 0.42 * zoom
-	cx, cy2 := r.X+r.W/2, r.Y+r.H/2
+	// Normalize by m.radius so models at any coordinate scale fit the stage.
+	rad := max(m.radius, float32(1e-4))
+	scale := min(r.W, r.H) * 0.38 * zoom / rad
+	cx, cy2 := r.X+r.W/2, r.Y+r.H*0.47
+
+	// Soft studio ground shadow underneath the mesh.
+	shW := min(r.W*0.5, min(r.W, r.H)*0.42*zoom)
+	shH := shW * 0.22
+	shRect := ui.Rect{X: cx - shW/2, Y: cy2 + min(r.W, r.H)*0.33*zoom, W: shW, H: shH}
+	shCol := ui.RGBA(0, 0, 0, 0.14)
+	if p.Dark {
+		shCol = ui.RGBA(0, 0, 0, 0.32)
+	}
+	pt.FillRadialGradient(shRect, ui.RadialGradient{
+		Center: ui.Point{X: 0.5, Y: 0.5},
+		Radius: shW * 0.5,
+		Stops:  []ui.GradientStop{{Color: shCol, At: 0}, {Color: shCol.Alpha(0), At: 1}},
+	}, shH/2)
+
 	base := ternSeriesColors(p)[0]
-	light := [3]float32{-0.35, 0.55, 0.76}
-	ll := float32(math.Sqrt(float64(light[0]*light[0] + light[1]*light[1] + light[2]*light[2])))
-	light[0], light[1], light[2] = light[0]/ll, light[1]/ll, light[2]/ll
+	rimCol := ternSeriesColors(p)[2]
+	key := [3]float32{-0.38, 0.62, 0.69}
+	rim := [3]float32{0.62, -0.22, 0.75}
+	half := [3]float32{-0.19, 0.31, 0.93}
+	edgeAlpha := float32(0.14)
+	if wireframe {
+		edgeAlpha = 0.55
+	}
+	edge := p.Foreground.Alpha(edgeAlpha)
 	for _, f := range out {
 		var pts [3][2]float32
 		for k, vi := range f.i {
 			pts[k] = [2]float32{cx + rot[vi][0]*scale, cy2 - rot[vi][1]*scale}
 		}
-		intensity := max(float32(0), f.norm[0]*light[0]+f.norm[1]*light[1]+f.norm[2]*light[2])
-		col := base.Mix(p.Background, 0.42*(1-intensity))
 		var path ui.Path
 		path.MoveTo(pts[0][0], pts[0][1]).LineTo(pts[1][0], pts[1][1]).LineTo(pts[2][0], pts[2][1]).Close()
-		pt.FillPath(&path, col)
-		edge := p.Foreground.Alpha(0.35)
-		pt.Line(pts[0][0], pts[0][1], pts[1][0], pts[1][1], 0.8, edge)
-		pt.Line(pts[1][0], pts[1][1], pts[2][0], pts[2][1], 0.8, edge)
-		pt.Line(pts[2][0], pts[2][1], pts[0][0], pts[0][1], 0.8, edge)
+		if !wireframe {
+			nd := f.norm
+			if !f.vis {
+				nd = [3]float32{-nd[0], -nd[1], -nd[2]}
+			}
+			diff := max(float32(0), nd[0]*key[0]+nd[1]*key[1]+nd[2]*key[2])
+			rimL := max(float32(0), nd[0]*rim[0]+nd[1]*rim[1]+nd[2]*rim[2])
+			spec := float32(math.Pow(float64(max(float32(0), nd[0]*half[0]+nd[1]*half[1]+nd[2]*half[2])), 14))
+			col := base.Mix(p.Card, 0.32*(1-diff)).Mix(rimCol, 0.14*rimL)
+			if spec > 0.02 {
+				col = col.Mix(ui.Hex("#ffffff"), min(float32(0.32), spec*0.35))
+			}
+			pt.FillPath(&path, col)
+		} else {
+			pt.FillPath(&path, base.Alpha(0.08))
+		}
+		pt.Line(pts[0][0], pts[0][1], pts[1][0], pts[1][1], 0.85, edge)
+		pt.Line(pts[1][0], pts[1][1], pts[2][0], pts[2][1], 0.85, edge)
+		pt.Line(pts[2][0], pts[2][1], pts[0][0], pts[0][1], 0.85, edge)
 	}
 }

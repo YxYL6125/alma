@@ -72,10 +72,6 @@ type directiveAnimKey struct {
 	at   int
 }
 
-// directiveFgKey keys the 150ms text color fade of directive controls, as
-// Alma's ghost buttons fade their hover.
-type directiveFgKey struct{}
-
 func (st *viewState) directiveChildren(i int) []int {
 	d := st.doc
 	var out []int
@@ -228,12 +224,22 @@ func (st *viewState) directiveCards(c *ui.Context, panes []directivePane, base s
 	return row.Children(func() {
 		for _, p := range panes {
 			card := ui.Column(c).Basis(basis).Grow(1).Shrink(1).MinWidth(0).
-				Padding(th.em(0.75), th.em(0.9)).Radius(th.CodeBlockRadius).
+				Padding(th.em(0.9), th.em(1.05)).Radius(14).
 				Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
+			if card.Hovered() {
+				card.Border(1, th.Text.Alpha(0.20))
+			}
 			card.Children(func() {
 				if p.title != "" {
-					head := ui.Text(c, p.title).FontSize(th.FontSize).FontWeight(th.StrongWeight).TextColor(th.Text).Margin(0, 0, th.em(0.4), 0)
-					st.note(head.ID(), p.block, -1)
+					hdr := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0)
+					if len(p.blocks) > 0 {
+						hdr.Padding(0, 0, th.em(0.45), 0).Margin(0, 0, th.em(0.5), 0).
+							BorderWidth(0, 0, 1, 0).BorderColor(th.CodeBlockBorder.Alpha(0.85))
+					}
+					hdr.Children(func() {
+						head := ui.Text(c, p.title).FontSize(th.FontSize).FontWeight(th.StrongWeight).TextColor(th.Text)
+						st.note(head.ID(), p.block, -1)
+					})
 				}
 				st.directiveBlocks(c, p.blocks, base)
 			})
@@ -269,11 +275,13 @@ func (st *viewState) directiveTabs(c *ui.Context, panes []directivePane, base sp
 	if chosen < 0 || chosen >= len(panes) {
 		chosen = 0
 	}
-	group := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0)
+	dark := c.Theme().Dark
+	group := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Gap(th.em(0.55))
 	return group.Children(func() {
-		sc := ui.ScrollHorizontal(c).AlignSelf(ui.Stretch)
+		sc := ui.ScrollHorizontal(c).AlignSelf(ui.Start)
 		sc.Children(func() {
-			strip := ui.Row(c).Gap(2).BorderWidth(0, 0, 1, 0).BorderColor(th.Rule).AlignItems(ui.End)
+			strip := ui.Row(c).Padding(3).Gap(3).Radius(10).
+				Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder).AlignItems(ui.Center)
 			strip.Children(func() {
 				for idx, p := range panes {
 					label := p.title
@@ -281,21 +289,26 @@ func (st *viewState) directiveTabs(c *ui.Context, panes []directivePane, base sp
 						label = "Tab " + strconv.Itoa(idx+1)
 					}
 					active := idx == chosen
-					btn := ui.ButtonBase(c).Padding(th.em(0.45), th.em(0.7)).Shrink(0).Cursor(ui.CursorPointer).Label(label)
-					if active {
-						btn.BorderWidth(0, 0, 1.5, 0).BorderColor(th.Link)
-					}
+					btn := ui.ButtonBase(c).Padding(th.em(0.32), th.em(0.82)).Radius(7).Shrink(0).Cursor(ui.CursorPointer).Label(label)
 					fg := th.Muted
-					if active || btn.Hovered() {
+					if active {
+						if dark {
+							btn.Background(th.Text.Alpha(0.11)).Border(1, th.Text.Alpha(0.16))
+						} else {
+							btn.Background(c.Theme().Surface).Border(1, th.CodeBlockBorder).
+								Shadow(0, 1, 2, 0, ui.RGBA(0, 0, 0, 0.06))
+						}
+						fg = th.Text
+					} else if btn.Hovered() {
+						btn.Background(th.Text.Alpha(0.05))
 						fg = th.Text
 					}
-					fg = btn.AnimateColor(directiveFgKey{}, fg, ui.Animation{Duration: 150 * time.Millisecond, Ease: ui.EaseOut})
 					weight := 500
 					if active {
 						weight = th.StrongWeight
 					}
 					btn.Children(func() {
-						ui.Text(c, label).FontSize(th.FontSize).FontWeight(weight).TextColor(fg).Unselectable()
+						ui.Text(c, label).FontSize(th.em(0.92)).FontWeight(weight).TextColor(fg).Unselectable()
 					})
 					if btn.Clicked() {
 						st.dirTabs[key] = idx
@@ -305,7 +318,8 @@ func (st *viewState) directiveTabs(c *ui.Context, panes []directivePane, base sp
 				}
 			})
 		})
-		ui.Column(c).MinWidth(0).Margin(th.em(0.6), 0, 0, 0).Children(func() {
+		ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Padding(th.em(0.8), th.em(0.95)).Radius(12).
+			Background(th.CodeBlockBackground.Alpha(0.50)).Border(1, th.CodeBlockBorder).Children(func() {
 			st.directiveBlocks(c, panes[chosen].blocks, base)
 		})
 	})
@@ -322,22 +336,37 @@ func (st *viewState) directiveDetails(c *ui.Context, i int, base spanStyle) ui.E
 		st.details = map[int]bool{}
 	}
 	open := st.details[b.Start]
-	box := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0)
+	box := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Radius(12).
+		Background(th.CodeBlockBackground.Alpha(0.70)).Border(1, th.CodeBlockBorder).Clip()
 	return box.Children(func() {
-		btn := ui.ButtonBase(c).AlignSelf(ui.Start).AlignItems(ui.Center).Gap(th.em(0.35)).Label(summary)
+		btn := ui.ButtonBase(c).AlignSelf(ui.Stretch).AlignItems(ui.Center).Justify(ui.Start).
+			Padding(th.em(0.58), th.em(0.85)).Gap(th.em(0.55)).Cursor(ui.CursorPointer).Label(summary)
+		if btn.Hovered() {
+			btn.Background(th.Text.Alpha(0.04))
+		}
 		btn.Children(func() {
-			size := th.em(0.85)
-			ic := ui.Icon(c, chevronIcon).Size(size, size).TextColor(th.Muted)
-			deg := float32(0)
-			if c.Direction() == ui.RightToLeft {
-				deg = 180
-			}
-			if open {
-				deg = 90
-			}
-			ic.TransformOrigin(0.5, 0.5).Rotate(ic.AnimateWith(directiveAnimKey{"details", b.Start}, deg, 180*time.Millisecond, detailsEase))
+			badge := ui.Box(c).Size(20, 20).Radius(10).Background(th.Text.Alpha(0.06)).
+				AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+			badge.Children(func() {
+				size := th.em(0.78)
+				ic := ui.Icon(c, chevronIcon).Size(size, size).TextColor(th.Muted)
+				deg := float32(0)
+				if c.Direction() == ui.RightToLeft {
+					deg = 180
+				}
+				if open {
+					deg = 90
+				}
+				ic.TransformOrigin(0.5, 0.5).Rotate(ic.AnimateWith(directiveAnimKey{"details", b.Start}, deg, 180*time.Millisecond, detailsEase))
+			})
 			txt := ui.Text(c, summary).FontSize(th.FontSize).FontWeight(500).TextColor(th.Text)
 			st.note(txt.ID(), i, -1)
+			ui.Spacer(c)
+			hint := "Expand"
+			if open {
+				hint = "Collapse"
+			}
+			ui.Text(c, hint).FontSize(th.em(0.78)).TextColor(th.Muted.Alpha(0.8)).Unselectable()
 		})
 		if btn.Clicked() {
 			open = !open
@@ -347,7 +376,8 @@ func (st *viewState) directiveDetails(c *ui.Context, i int, base spanStyle) ui.E
 		if !open {
 			return
 		}
-		ui.Column(c).PaddingStart(th.em(1.2)).Margin(th.em(0.5), 0, 0, 0).MinWidth(0).Children(func() {
+		ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Padding(th.em(0.75), th.em(0.95)).
+			BorderWidth(1, 0, 0, 0).BorderColor(th.CodeBlockBorder.Alpha(0.85)).Children(func() {
 			st.directiveBlocks(c, st.directiveChildren(i), base)
 		})
 	})
@@ -358,26 +388,37 @@ func (st *viewState) directiveCallout(c *ui.Context, i int, b *parser.Block, bas
 	kind := b.Directive
 	tone := directiveTone(th, kind)
 	title := b.Title
-	if title == "" {
-		title = directiveCalloutTitles[kind]
-		if title == "" {
-			title = "Note"
-		}
+	defaultLabel := directiveCalloutTitles[kind]
+	if defaultLabel == "" {
+		defaultLabel = "Note"
 	}
-	box := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).BorderStartWidth(th.QuoteBarWidth).BorderColor(tone).
-		PaddingStart(th.em(th.QuotePadding)).TextColor(th.Text)
+	if title == "" {
+		title = defaultLabel
+	}
+	fillAlpha := float32(0.06)
+	if c.Theme().Dark {
+		fillAlpha = 0.095
+	}
+	// Sonner-inspired translucent card with a circular icon badge and no side stripe.
+	box := ui.Row(c).AlignSelf(ui.Stretch).MinWidth(0).AlignItems(ui.Start).Gap(th.em(0.8)).
+		Padding(th.em(0.82), th.em(1.0)).Radius(14).
+		Background(tone.Alpha(fillAlpha)).Border(1, th.CodeBlockBorder.Mix(tone, 0.28)).TextColor(th.Text)
 	return box.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.45)).Children(func() {
-			size := th.em(1)
+		badge := ui.Box(c).Size(28, 28).Radius(14).Background(tone.Alpha(0.15)).Border(1, tone.Alpha(0.28)).
+			AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+		badge.Children(func() {
+			size := th.em(0.95)
 			ui.Icon(c, directiveCalloutIcon(kind)).Size(size, size).TextColor(tone)
-			txt := ui.Text(c, title).FontSize(th.FontSize).FontWeight(th.StrongWeight).TextColor(tone)
-			st.note(txt.ID(), i, -1)
 		})
-		if len(st.directiveChildren(i)) > 0 {
-			ui.Column(c).Margin(th.em(0.4), 0, 0, 0).MinWidth(0).Children(func() {
-				st.directiveBlocks(c, st.directiveChildren(i), base)
-			})
-		}
+		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(th.em(0.32)).Children(func() {
+			txt := ui.Text(c, title).FontSize(th.FontSize).FontWeight(th.StrongWeight).TextColor(th.Text)
+			st.note(txt.ID(), i, -1)
+			if len(st.directiveChildren(i)) > 0 {
+				ui.Column(c).MinWidth(0).Children(func() {
+					st.directiveBlocks(c, st.directiveChildren(i), base)
+				})
+			}
+		})
 	})
 }
 
@@ -477,22 +518,32 @@ func (st *viewState) directiveSteps(c *ui.Context, i int, base spanStyle) ui.Ele
 					n++
 					status, skip := directiveStepStatus(d, item)
 					tone := directiveStepTone(th, status)
-					row := ui.Row(c).AlignItems(ui.Stretch).Gap(th.em(0.75)).AlignSelf(ui.Stretch).MinWidth(0)
+					row := ui.Row(c).AlignItems(ui.Stretch).Gap(th.em(0.85)).AlignSelf(ui.Stretch).MinWidth(0)
 					row.Children(func() {
-						badgeCol := ui.Column(c).Width(21).Shrink(0).AlignItems(ui.Center)
+						badgeCol := ui.Column(c).Width(24).Shrink(0).AlignItems(ui.Center)
 						badgeCol.Children(func() {
-							badge := ui.Box(c).Size(21, 21).Radius(10.5).Background(tone.Alpha(0.06)).Border(1, tone).
+							slotBg := th.CodeBlockBackground
+							slotBorder := th.CodeBlockBorder
+							if status == "done" || status == "failed" {
+								slotBg = tone.Alpha(0.14)
+								slotBorder = tone.Alpha(0.45)
+							}
+							badge := ui.Box(c).Size(24, 24).Radius(7).Background(slotBg).Border(1, slotBorder).
 								AlignItems(ui.Center).Justify(ui.Center)
 							badge.Children(func() {
 								ui.Text(c, strconv.Itoa(n)).FontSize(11).FontWeight(600).TextColor(tone).FontFeatures("tnum").Unselectable()
 							})
 							if idx < len(items)-1 {
-								ui.Box(c).Width(1).Grow(1).MinHeight(8).Background(th.Rule).Margin(1, 0, 0, 0)
+								railCol := th.Rule
+								if status == "done" {
+									railCol = tone.Alpha(0.40)
+								}
+								ui.Box(c).Width(2).Grow(1).MinHeight(10).Radius(1).Background(railCol).Margin(3, 0, 3, 0)
 							}
 						})
-						body := ui.Column(c).Grow(1).Shrink(1).MinWidth(0)
+						body := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Padding(2, 0, 0, 0)
 						if idx < len(items)-1 {
-							body.Padding(0, 0, th.em(0.75), 0)
+							body.Padding(2, 0, th.em(0.95), 0)
 						}
 						body.Children(func() { st.directiveItemBlocks(c, item, base, skip) })
 					})
@@ -566,33 +617,79 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 		value = strings.TrimSpace(value)
 		delta, hasDelta = ternStatDelta(from, value)
 	}
-	tile := ui.Column(c).Basis(max(float32(160), th.em(12))).Grow(1).Shrink(1).MinWidth(0).
-		Padding(th.em(0.75), th.em(0.9)).Radius(th.CodeBlockRadius).Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
+	// NumberFlow-inspired Bento KPI card: quiet label on top with a semantic
+	// directional delta capsule, breathing standalone hero figure, and a calm
+	// comparison baseline bar below (no strikethrough clutter).
+	tile := ui.Column(c).Basis(max(float32(172), th.em(13))).Grow(1).Shrink(1).MinWidth(0).
+		Padding(th.em(0.88), th.em(1.05)).Radius(14).Gap(th.em(0.32)).
+		Background(th.CodeBlockBackground).Border(1, th.CodeBlockBorder)
+	if tile.Hovered() {
+		tile.Border(1, th.Text.Alpha(0.20))
+	}
 	tile.Children(func() {
 		if firstID >= 0 {
 			st.note(tile.ID(), firstID, -1)
-			row := ui.Row(c).Wrap().AlignItems(ui.End).Gap(th.em(0.45)).MinWidth(0)
-			row.Children(func() {
-				if from != "" {
-					el := ui.Text(c, from).FontSize(th.em(0.86)).TextColor(th.Muted).Strikethrough()
-					st.note(el.ID(), firstID, -1)
-				}
-				if value != "" {
-					el := ui.Text(c, value).FontSize(th.em(1.4)).FontWeight(th.StrongWeight).TextColor(th.Text).FontFeatures("tnum")
-					st.note(el.ID(), firstID, -1)
-				}
-				if hasDelta {
-					el := ui.Text(c, ternDeltaText(delta)).FontSize(th.em(0.8)).TextColor(th.Muted).FontFeatures("tnum")
-					st.note(el.ID(), firstID, -1)
-				}
-			})
-			if label != "" {
-				el := ui.Text(c, label).FontSize(th.em(0.86)).TextColor(th.Muted).Margin(th.em(0.25), 0, 0, 0)
-				st.note(el.ID(), firstID, -1)
+			if label != "" || hasDelta {
+				top := ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.45)).AlignSelf(ui.Stretch).MinWidth(0)
+				top.Children(func() {
+					if label != "" {
+						el := ui.Text(c, label).FontSize(th.em(0.84)).FontWeight(500).TextColor(th.Muted).
+							SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
+						st.note(el.ID(), firstID, -1)
+					}
+					ui.Spacer(c)
+					if hasDelta {
+						deltaTone := th.Alert[1]
+						arrow := "↗"
+						if delta < 0 {
+							deltaTone = th.Alert[4]
+							arrow = "↘"
+						}
+						pill := ui.Row(c).Padding(1.5, 6.5).Radius(999).Gap(2.5).AlignItems(ui.Center).
+							Background(deltaTone.Alpha(0.13)).Border(1, deltaTone.Alpha(0.24)).Shrink(0)
+						pill.Children(func() {
+							ui.Text(c, arrow).FontSize(th.em(0.74)).FontWeight(600).TextColor(deltaTone).Unselectable()
+							el := ui.Text(c, ternDeltaText(delta)).FontSize(th.em(0.76)).FontWeight(600).
+								TextColor(deltaTone).FontFeatures("tnum")
+							st.note(el.ID(), firstID, -1)
+						})
+					}
+				})
+			}
+			if value != "" {
+				hero := ui.Text(c, value).FontSize(th.em(1.65)).FontWeight(th.StrongWeight).TextColor(th.Text)
+				st.note(hero.ID(), firstID, -1)
+			}
+			if from != "" {
+				foot := ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.4)).AlignSelf(ui.Stretch).MinWidth(0).Margin(th.em(0.1), 0, 0, 0)
+				foot.Children(func() {
+					ui.Box(c).Padding(1, 5).Radius(4).Background(th.Text.Alpha(0.06)).Shrink(0).Children(func() {
+						el := ui.Text(c, from).FontSize(th.em(0.76)).TextColor(th.Muted).FontFeatures("tnum")
+						st.note(el.ID(), firstID, -1)
+					})
+					if fv, _, ok1 := ternLeadingNumber(from); ok1 {
+						if tv, _, ok2 := ternLeadingNumber(value); ok2 {
+							hi := max(math.Abs(fv), math.Abs(tv))
+							if hi > 0 {
+								ratio := float32(math.Abs(tv) / hi)
+								barTone := th.Link
+								if hasDelta && delta > 0 {
+									barTone = th.Alert[1]
+								} else if hasDelta && delta < 0 {
+									barTone = th.Alert[0]
+								}
+								ui.Box(c).Grow(1).Height(4).Radius(2).Background(th.Text.Alpha(0.08)).Draw(func(pt *ui.Painter, r ui.Rect) {
+									w := max(float32(4), r.W*min(1, ratio))
+									pt.Fill(ui.Rect{X: r.X, Y: r.Y, W: w, H: r.H}, barTone.Alpha(0.70), 2)
+								})
+							}
+						}
+					}
+				})
 			}
 		}
 		if len(extra) > 0 {
-			ui.Column(c).Margin(th.em(0.4), 0, 0, 0).MinWidth(0).Children(func() {
+			ui.Column(c).Margin(th.em(0.35), 0, 0, 0).MinWidth(0).Children(func() {
 				st.directiveBlocks(c, extra, base)
 			})
 		}
@@ -734,15 +831,18 @@ func (st *viewState) directiveTreeNode(c *ui.Context, item int, base spanStyle) 
 	node.Children(func() {
 		if dir {
 			row := ui.ButtonBase(c).AlignSelf(ui.Stretch).AlignItems(ui.Center).Justify(ui.Start).
-				Gap(th.em(0.45)).Padding(0).Cursor(ui.CursorPointer)
+				Gap(th.em(0.45)).Padding(th.em(0.18), th.em(0.35)).Radius(6).Cursor(ui.CursorPointer)
+			if row.Hovered() {
+				row.Background(th.Text.Alpha(0.05))
+			}
 			row.Children(func() {
-				ic := ui.Icon(c, chevronIcon).Size(th.em(0.85), th.em(0.85)).TextColor(th.Muted).Shrink(0)
+				ic := ui.Icon(c, chevronIcon).Size(th.em(0.82), th.em(0.82)).TextColor(th.Muted).Shrink(0)
 				deg := float32(0)
 				if open {
 					deg = 90
 				}
 				ic.TransformOrigin(0.5, 0.5).Rotate(ic.AnimateWith(directiveAnimKey{"tree", d.Block(item).Start}, deg, 150*time.Millisecond, detailsEase))
-				ui.Icon(c, directiveFolderIcon).Size(th.em(0.95), th.em(0.95)).TextColor(th.Muted).Shrink(0)
+				ui.Icon(c, directiveFolderIcon).Size(th.em(0.95), th.em(0.95)).TextColor(th.Link.Alpha(0.85)).Shrink(0)
 				if label >= 0 {
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						st.blockRange(c, label, d.Block(label).Next, false, false, base)
@@ -758,9 +858,13 @@ func (st *viewState) directiveTreeNode(c *ui.Context, item int, base spanStyle) 
 				c.Invalidate()
 			}
 		} else {
-			row := ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.45)).PaddingStart(th.em(1.3)).AlignSelf(ui.Stretch).MinWidth(0)
+			row := ui.Row(c).AlignItems(ui.Center).Gap(th.em(0.45)).Padding(th.em(0.16), th.em(0.35)).
+				PaddingStart(th.em(1.45)).Radius(6).AlignSelf(ui.Stretch).MinWidth(0)
+			if row.Hovered() {
+				row.Background(th.Text.Alpha(0.04))
+			}
 			row.Children(func() {
-				ui.Icon(c, directiveFileIcon).Size(th.em(0.95), th.em(0.95)).TextColor(th.Muted).Shrink(0)
+				ui.Icon(c, directiveFileIcon).Size(th.em(0.92), th.em(0.92)).TextColor(th.Muted).Shrink(0)
 				if label >= 0 {
 					ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						st.blockRange(c, label, d.Block(label).Next, false, false, base)
@@ -769,15 +873,14 @@ func (st *viewState) directiveTreeNode(c *ui.Context, item int, base spanStyle) 
 			})
 		}
 		if !dir || open {
-			body := ui.Column(c).PaddingStart(38).MinWidth(0).AlignSelf(ui.Stretch).Gap(th.em(0.25))
+			body := ui.Column(c).Margin(0, 0, 0, th.em(0.75)).PaddingStart(th.em(0.85)).MinWidth(0).
+				AlignSelf(ui.Stretch).Gap(th.em(0.2)).BorderStartWidth(1).BorderColor(th.Rule.Alpha(0.75))
 			body.Children(func() {
 				if len(before) > 0 {
 					st.directiveBlocks(c, before, base)
 				}
 				if childList >= 0 {
-					ui.Column(c).PaddingStart(th.em(1.3)).MinWidth(0).Children(func() {
-						st.directiveTreeNodes(c, rest[childList], base)
-					})
+					st.directiveTreeNodes(c, rest[childList], base)
 				}
 				if len(after) > 0 {
 					st.directiveBlocks(c, after, base)

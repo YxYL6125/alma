@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"image"
 	"math"
 	"strings"
@@ -537,6 +538,104 @@ func TestTernMd3DMeshes(t *testing.T) {
 			t.Fatalf("%s source missing: %q", lang, tt.Texts())
 		}
 	}
+}
+
+func TestTernMdChartDataTable(t *testing.T) {
+	a := New()
+	t.Cleanup(a.Close)
+	var ms *msgUIState
+	_ = ui.NewTester(func(c *ui.Context) {
+		ms = a.msgMarkdown(a.palette(c))
+		ui.Text(c, "ok")
+	}, 400, 100)
+	src := `{"kind":"bars","title":"Latency","labels":["Jan","Feb"],"unit":"ms","series":[{"label":"API","values":[10,20]}]}`
+	tt := ternTestView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
+	if err := tt.Click("Data"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Label", "API", "Jan", "Feb", "20ms"} {
+		if !tt.HasText(want) {
+			t.Fatalf("data table missing %q: %q", want, tt.Texts())
+		}
+	}
+	if tt.HasText("Chart: bars") {
+		t.Fatalf("canvas still shown in Data view: %q", tt.Texts())
+	}
+	if err := tt.Click("Preview"); err != nil {
+		t.Fatal(err)
+	}
+	if !tt.HasText("Chart: bars") {
+		t.Fatalf("preview did not return: %q", tt.Texts())
+	}
+}
+
+func TestTernMd3DMeshScaleInvariance(t *testing.T) {
+	obj := func(scale float64) string {
+		return fmt.Sprintf("v 0 0 0\nv %g 0 0\nv 0 %g 0\nv 0 0 %g\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n", scale, scale, scale)
+	}
+	bounds := func(t *testing.T, scale float64) (int, int, int, int) {
+		t.Helper()
+		m, ok := ternParseMesh("obj", obj(scale))
+		if !ok {
+			t.Fatalf("parse scale %g failed", scale)
+		}
+		a := New()
+		t.Cleanup(a.Close)
+		var pal *theme.Palette
+		tt := ui.NewTester(func(c *ui.Context) {
+			pal = a.palette(c)
+			ui.Box(c).Fill().Draw(func(pt *ui.Painter, r ui.Rect) {
+				pt.Fill(r, pal.Card, 0)
+				ternPaintMesh(pt, r, pal, m, -0.65, 0.42, 1, false)
+			})
+		}, 320, 240)
+		img := tt.Image()
+		minX, minY, maxX, maxY := 320, 240, -1, -1
+		for y := 0; y < 240; y++ {
+			for x := 0; x < 320; x++ {
+				px := img.RGBAAt(x, y)
+				dr, dg, db := int(px.R)-int(pal.Card.R), int(px.G)-int(pal.Card.G), int(px.B)-int(pal.Card.B)
+				if dr < 0 {
+					dr = -dr
+				}
+				if dg < 0 {
+					dg = -dg
+				}
+				if db < 0 {
+					db = -db
+				}
+				if max(dr, max(dg, db)) <= 60 {
+					continue
+				}
+				minX, maxX = min(minX, x), max(maxX, x)
+				minY, maxY = min(minY, y), max(maxY, y)
+			}
+		}
+		if maxX < 0 {
+			t.Fatalf("scale %g mesh painted nothing", scale)
+		}
+		return minX, minY, maxX, maxY
+	}
+	x0, y0, x1, y1 := bounds(t, 1)
+	if x1-x0 < 50 || y1-y0 < 50 {
+		t.Fatalf("mesh too small: %dx%d", x1-x0, y1-y0)
+	}
+	if x0 <= 4 || y0 <= 4 || x1 >= 315 || y1 >= 235 {
+		t.Fatalf("mesh clipped: (%d,%d)-(%d,%d)", x0, y0, x1, y1)
+	}
+	for _, scale := range []float64{0.001, 1000} {
+		ax, ay, bx, by := bounds(t, scale)
+		if absInt(ax-x0) > 1 || absInt(ay-y0) > 1 || absInt(bx-x1) > 1 || absInt(by-y1) > 1 {
+			t.Fatalf("scale %g bounds (%d,%d)-(%d,%d) differ from scale 1 (%d,%d)-(%d,%d)", scale, ax, ay, bx, by, x0, y0, x1, y1)
+		}
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func TestTernMdInlineHooks(t *testing.T) {

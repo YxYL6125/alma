@@ -165,36 +165,43 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 	}
 	o.CodePrefix = func(code, dest string, size float32) (markdown.InlineObject, bool) {
 		if col, ok := ternHexColor(code); ok {
-			s := size * 0.82
+			s := size * 0.84
 			return markdown.InlineObject{
-				Width: s, Height: s,
+				Width: s + 3, Height: s,
 				Draw: func(pa *ui.Painter, r ui.Rect) {
-					pa.Fill(r, col, 3)
-					pa.Stroke(r, p.Foreground.Alpha(0.18), 3, 1)
+					sw := ui.Rect{X: r.X, Y: r.Y, W: s, H: s}
+					pa.Fill(sw, col, s*0.5)
+					pa.Stroke(sw, p.Foreground.Alpha(0.24), s*0.5, 1)
 				},
 			}, true
 		}
 		if strings.HasPrefix(dest, ternCommitScheme) || dest == "" && ternIsCommitHash(code) {
 			s := size * 0.92
+			accent := ternSeriesColors(p)[0]
 			return markdown.InlineObject{
-				Width: s, Height: s,
-				Draw: func(pa *ui.Painter, r ui.Rect) { pa.Icon(ternIcCommit, r, p.Primary) },
+				Width: s + 3, Height: s,
+				Draw: func(pa *ui.Painter, r ui.Rect) {
+					pa.Icon(ternIcCommit, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, accent)
+				},
 			}, true
 		}
 		if ternIsFileLocation(code) {
 			s := size * 0.9
 			return markdown.InlineObject{
-				Width: s, Height: s,
-				Draw: func(pa *ui.Painter, r ui.Rect) { pa.Icon(ternIcFile, r, p.MutedForeground) },
+				Width: s + 3, Height: s,
+				Draw: func(pa *ui.Painter, r ui.Rect) {
+					pa.Icon(ternIcFile, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, p.MutedForeground)
+				},
 			}, true
 		}
 		return markdown.InlineObject{}, false
 	}
 	o.Badge = func(tag, note string, size float32) (ui.Span, bool) {
 		if strings.EqualFold(tag, "INFERENCE") {
+			tone := ternSeriesColors(p)[6] // validated violet slot
 			return ui.Span{
-				Text: "INFERENCE", Font: theme.FontMono, Size: size * 0.82, Weight: 500,
-				Color: p.MutedForeground, Background: p.Muted, Radius: 3, BackgroundPadding: 1.5,
+				Text: "INFERENCE", Font: theme.FontMono, Size: size * 0.78, Weight: 600,
+				Color: tone, Background: tone.Alpha(0.13), Radius: 6, BackgroundPadding: 3,
 			}, true
 		}
 		if note != "" {
@@ -212,8 +219,8 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 			return ui.Span{}, false
 		}
 		return ui.Span{
-			Text: tag, Font: theme.FontMono, Size: size * 0.82, Weight: 500,
-			Color: tone, Background: tone.Alpha(0.1), Radius: 3, BackgroundPadding: 1.5,
+			Text: tag, Font: theme.FontMono, Size: size * 0.80, Weight: 600,
+			Color: tone, Background: tone.Alpha(0.14), Radius: 6, BackgroundPadding: 3,
 		}, true
 	}
 	o.CopyCode = true

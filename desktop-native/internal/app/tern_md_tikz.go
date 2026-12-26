@@ -2137,26 +2137,18 @@ func (a *App) ternTikzBlock(p *theme.Palette, size float32, fg, muted ui.Color, 
 			if latex {
 				title = "LaTeX · TikZ"
 			}
-			head := ternFigureHeader(c, p, title)
+			head := ternFigureHeaderTagged(c, p, title, "Vector")
 			head.Children(func() {
-				if ternHeaderButton(c, p, ternIcZoomOut, "Zoom out", false, st.zoom <= 0.5) {
-					st.zoom = max(float32(0.5), st.zoom-0.25)
-				}
-				if ternHeaderButton(c, p, ternIcZoomIn, "Zoom in", false, st.zoom >= 4) {
-					st.zoom = min(float32(4), st.zoom+0.25)
-				}
-				if ternHeaderButton(c, p, ternIcReset, "Reset", false, st.zoom == 1) {
-					st.zoom = 1
-				}
-				if ternHeaderButton(c, p, ternIcSource, "Source", st.source, false) {
-					st.source = !st.source
+				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.source)
+				if prev && st.source {
+					st.source = false
 					c.Invalidate()
 				}
-				icon := ternIcCopy
-				if ternCopied(c, st) {
-					icon = ternIcCheck
+				if src && !st.source {
+					st.source = true
+					c.Invalidate()
 				}
-				if ternHeaderButton(c, p, icon, "Copy", false, false) {
+				if ternCopyButton(c, p, ternCopied(c, st)) {
 					ternCopyAction(c, b, st)
 				}
 			})
@@ -2164,12 +2156,28 @@ func (a *App) ternTikzBlock(p *theme.Palette, size float32, fg, muted ui.Color, 
 				ternSourceBody(c, b)
 				return
 			}
-			sc := ui.ScrollBoth(c).AlignSelf(ui.Stretch).Height(320)
-			azZoomInput(sc, &st.zoom, 0.5, 4, 0.25, true)
-			sc.Children(func() {
-				ui.Column(c).AlignItems(ui.Center).Padding(12).TextColor(fg).Children(func() {
-					w, h := svg.Size()
-					ui.Image(c, svg).Width(w * st.zoom).Height(h * st.zoom).Fit(ui.Contain)
+			stage := ui.Box(c).AlignSelf(ui.Stretch).MinWidth(0).Height(320).Clip()
+			stage.Children(func() {
+				sc := ui.ScrollBoth(c).AlignSelf(ui.Stretch).Height(320)
+				azZoomInput(sc, &st.zoom, 0.5, 4, 0.25, true)
+				sc.Children(func() {
+					ui.Column(c).AlignItems(ui.Center).Justify(ui.Center).Padding(18).TextColor(fg).Children(func() {
+						w, h := svg.Size()
+						ui.Image(c, svg).Width(w * st.zoom).Height(h * st.zoom).Fit(ui.Contain)
+					})
+				})
+				ternFloatingHUD(c, p).Children(func() {
+					if ternHeaderButton(c, p, ternIcZoomOut, "Zoom out", false, st.zoom <= 0.5) {
+						st.zoom = max(float32(0.5), st.zoom-0.25)
+					}
+					ui.Text(c, fmt.Sprintf("%d%%", int(st.zoom*100+0.5))).Font(theme.FontMono).FontSize(10.5).
+						TextColor(p.MutedForeground).FontFeatures("tnum").Padding(0, 4).Unselectable()
+					if ternHeaderButton(c, p, ternIcZoomIn, "Zoom in", false, st.zoom >= 4) {
+						st.zoom = min(float32(4), st.zoom+0.25)
+					}
+					if ternHeaderButton(c, p, ternIcReset, "Reset", false, st.zoom == 1) {
+						st.zoom = 1
+					}
 				})
 			})
 		})

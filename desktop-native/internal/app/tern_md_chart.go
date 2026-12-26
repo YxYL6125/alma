@@ -48,7 +48,8 @@ type ternChartSpec struct {
 }
 
 type ternChartState struct {
-	fig ternFigureState
+	fig  ternFigureState
+	data bool
 }
 
 func ternParseChart(src string) (*ternChartSpec, bool) {
@@ -353,17 +354,20 @@ func (a *App) ternChartBlock(p *theme.Palette, fallback func(c *ui.Context, b *m
 			title = "Chart · " + spec.Kind
 		}
 		box.Children(func() {
-			head := ternFigureHeader(c, p, title)
+			head := ternFigureHeaderTagged(c, p, title, spec.Kind)
 			head.Children(func() {
-				if ternHeaderButton(c, p, ternIcSource, "Source", st.fig.source, false) {
-					st.fig.source = !st.fig.source
+				view := 0
+				if st.fig.source {
+					view = 2
+				} else if st.data {
+					view = 1
+				}
+				if clicked := ternSegmented(c, p, []string{"Preview", "Data", "Source"}, view); clicked >= 0 && clicked != view {
+					st.fig.source = clicked == 2
+					st.data = clicked == 1
 					c.Invalidate()
 				}
-				icon := ternIcCopy
-				if ternCopied(c, &st.fig) {
-					icon = ternIcCheck
-				}
-				if ternHeaderButton(c, p, icon, "Copy", false, false) {
+				if ternCopyButton(c, p, ternCopied(c, &st.fig)) {
 					ternCopyAction(c, b, &st.fig)
 				}
 			})
@@ -371,17 +375,156 @@ func (a *App) ternChartBlock(p *theme.Palette, fallback func(c *ui.Context, b *m
 				ternSourceBody(c, b)
 				return
 			}
-			h := float32(230)
+			h := float32(236)
 			if spec.Kind == "spark" {
-				h = 68
+				h = 72
 			}
-			canvas := ternFigureCanvas(c, p, "Chart: "+spec.Kind, h)
-			canvas.Draw(func(pt *ui.Painter, r ui.Rect) { ternPaintChart(pt, r, p, spec) })
+			if st.data {
+				ternChartDataTable(c, p, spec, max(h, 132))
+			} else {
+				canvas := ternFigureCanvas(c, p, "Chart: "+spec.Kind, h)
+				canvas.Cursor(ui.CursorDefault)
+				canvas.Draw(func(pt *ui.Painter, r ui.Rect) { ternPaintChart(pt, r, p, spec) })
+			}
 			if spec.Caption != "" {
-				ui.Text(c, spec.Caption).FontSize(11).TextColor(p.MutedForeground).Padding(0, 10, 8, 10)
+				ui.Text(c, spec.Caption).FontSize(11).TextColor(p.MutedForeground).Padding(0, 12, 10, 12)
 			}
 		})
 	}
+}
+
+// ternChartDataTable renders the chart's values as a native, keyboard-
+// reachable table so values never depend on color or hover. Columns are
+// user-resizable; rows are virtualized by MyGo's Table.
+func ternChartDataTable(c *ui.Context, p *theme.Palette, spec *ternChartSpec, height float32) ui.Element {
+	labelCol := func(title string, minW float32) ui.TableColumn {
+		return ui.TableColumn{Title: title, MinWidth: minW}
+	}
+	numCol := func(title string) ui.TableColumn {
+		return ui.TableColumn{Title: title, Width: 96, Align: ui.End}
+	}
+	var cols []ui.TableColumn
+	var rows int
+	var cell func(r, ci int) string
+	switch spec.Kind {
+	case "bars", "line", "area", "spark":
+		cols = append(cols, labelCol("Label", 96))
+		n := 0
+		for si, se := range spec.Series {
+			name := se.Label
+			if name == "" {
+				if len(spec.Series) == 1 {
+					name = "Value"
+				} else {
+					name = "Series " + strconv.Itoa(si+1)
+				}
+			}
+			cols = append(cols, numCol(name))
+			n = max(n, len(se.Values))
+		}
+		rows = n
+		cell = func(r, ci int) string {
+			if ci == 0 {
+				if r < len(spec.Labels) && spec.Labels[r] != "" {
+					return spec.Labels[r]
+				}
+				return strconv.Itoa(r)
+			}
+			se := spec.Series[ci-1]
+			if r >= len(se.Values) {
+				return "—"
+			}
+			v := se.Values[r]
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return "—"
+			}
+			return ternChartValueLabel(v, spec.Unit, spec.YLog)
+		}
+	case "donut":
+		slices, total := ternChartDonutSlices(spec, p)
+		cols = []ui.TableColumn{labelCol("Slice", 96), numCol("Value"), numCol("Share")}
+		rows = len(slices)
+		cell = func(r, ci int) string {
+			s := slices[r]
+			switch ci {
+			case 0:
+				return s.label
+			case 1:
+				return ternFormatFloat(s.value) + spec.Unit
+			default:
+				if total <= 0 {
+					return "—"
+				}
+				return ternFormatFloat(s.value/total*100) + "%"
+			}
+		}
+	case "heatmap":
+		cols = append(cols, labelCol("Row", 96))
+		for _, name := range spec.Cols {
+			cols = append(cols, ui.TableColumn{Title: name, Width: 72, Align: ui.End})
+		}
+		rows = len(spec.Cells)
+		cell = func(r, ci int) string {
+			if ci == 0 {
+				if r < len(spec.Rows) {
+					return spec.Rows[r]
+				}
+				return strconv.Itoa(r)
+			}
+			if r < len(spec.Cells) && ci-1 < len(spec.Cells[r]) {
+				v := spec.Cells[r][ci-1]
+				if !math.IsNaN(v) && !math.IsInf(v, 0) {
+					return ternFormatFloat(v)
+				}
+			}
+			return "—"
+		}
+	case "scatter":
+		hasGroup := false
+		for _, q := range spec.Points {
+			if q.Group != "" || q.Token != "" {
+				hasGroup = true
+				break
+			}
+		}
+		cols = []ui.TableColumn{labelCol("Point", 100), numCol("X"), numCol("Y")}
+		if hasGroup {
+			cols = append(cols, labelCol("Group", 96))
+		}
+		rows = len(spec.Points)
+		cell = func(r, ci int) string {
+			q := spec.Points[r]
+			switch ci {
+			case 0:
+				if q.Label != "" {
+					return q.Label
+				}
+				if q.ID != "" {
+					return q.ID
+				}
+				return "Point " + strconv.Itoa(r+1)
+			case 1:
+				return ternChartValueLabel(q.X, "", spec.XLog)
+			case 2:
+				return ternChartValueLabel(q.Y, spec.Unit, spec.YLog)
+			default:
+				if q.Group != "" {
+					return q.Group
+				}
+				return q.Token
+			}
+		}
+	}
+	if len(cols) == 0 {
+		return ui.Box(c)
+	}
+	tbl := ui.Table(c, nil, cols, rows, func(r, ci int) {
+		text := ui.Text(c, cell(r, ci)).FontSize(12).TextColor(p.Foreground).SingleLine().Ellipsis("…")
+		if ci > 0 {
+			text.FontFeatures("tnum")
+		}
+	})
+	return tbl.Height(height).AlignSelf(ui.Stretch).MinWidth(0)
 }
 
 func ternPaintChart(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
@@ -413,7 +556,7 @@ func ternChartLegendItems(spec *ternChartSpec, p *theme.Palette) ([]string, []ui
 			if lab == "" {
 				lab = "Series " + strconv.Itoa(i+1)
 			}
-			labels, out = append(labels, lab), append(out, colors[i%len(colors)])
+			labels, out = append(labels, lab), append(out, ternSeriesAt(colors, p, i))
 		}
 	case "scatter":
 		seen := map[string]int{}
@@ -426,26 +569,40 @@ func ternChartLegendItems(spec *ternChartSpec, p *theme.Palette) ([]string, []ui
 				continue
 			}
 			if _, ok := seen[g]; !ok {
-				seen[g] = len(labels)
-				labels, out = append(labels, g), append(out, colors[(len(labels)-1)%len(colors)])
+				idx := len(labels)
+				seen[g] = idx
+				labels, out = append(labels, g), append(out, ternSeriesAt(colors, p, idx))
 			}
 		}
 	}
 	return labels, out
 }
 
-func ternPaintLegend(pt *ui.Painter, r ui.Rect, p *theme.Palette, labels []string, colors []ui.Color) {
+func ternPaintLegend(pt *ui.Painter, r ui.Rect, p *theme.Palette, labels []string, colors []ui.Color, kind string) {
 	if len(labels) < 2 {
 		return
 	}
-	x, y := r.X+12, r.Y+13
+	x, y := r.X+12, r.Y+15
 	for i, lab := range labels {
-		if x > r.X+r.W-10 {
+		tw := ternPaintTextWidth(lab, 10.5, 500)
+		pw := tw + 25
+		if x+pw > r.X+r.W-10 {
 			break
 		}
-		pt.FillCircle(x+3, y-3, 3, colors[i%len(colors)])
-		ternPaintText(pt, lab, x+10, y, 10.5, 500, p.MutedForeground, "left")
-		x += 18 + ternPaintTextWidth(lab, 10.5, 500)
+		pill := ui.Rect{X: x, Y: y - 10.5, W: pw, H: 18}
+		pt.Fill(pill, p.Muted.Alpha(0.55), 5)
+		col := ternSeriesAt(colors, p, i)
+		kx, ky := x+7, y-1.5
+		switch kind {
+		case "line", "area":
+			pt.Line(kx, ky, kx+8, ky, 2, col)
+		case "scatter":
+			pt.FillCircle(kx+4, ky, 3, col)
+		default:
+			pt.Fill(ui.Rect{X: kx + 0.5, Y: ky - 3.5, W: 7, H: 7}, col, 2)
+		}
+		ternPaintText(pt, lab, x+18, y+2, 10.5, 500, p.Foreground.Alpha(0.82), "left")
+		x += pw + 6
 	}
 }
 
@@ -744,26 +901,103 @@ func ternChartXLabels(pt *ui.Painter, p *theme.Palette, labels []string, plot ui
 	}
 }
 
-func ternChartTooltip(pt *ui.Painter, p *theme.Palette, r ui.Rect, x, y float32, lines []string) {
-	if len(lines) == 0 {
+type ternTipRow struct {
+	Label string
+	Value string
+	Col   ui.Color
+	Key   byte // 0 none, 'l' line, 's' square, 'd' dot
+}
+
+// ternChartTooltip shows the category as a quiet title and each value as
+// the leading strong element, with its series label as secondary text.
+func ternChartTooltip(pt *ui.Painter, p *theme.Palette, r ui.Rect, x, y float32, title string, rows []ternTipRow) {
+	if title == "" && len(rows) == 0 {
 		return
 	}
-	w := float32(0)
-	for _, line := range lines {
-		w = max(w, ternPaintTextWidth(line, 11, 500))
+	w := ternPaintTextWidth(title, 10.5, 500)
+	for _, row := range rows {
+		rw := float32(0)
+		if row.Key != 0 {
+			rw += 13
+		}
+		rw += ternPaintTextWidth(row.Value, 11.5, 600)
+		if row.Label != "" {
+			rw += 6 + ternPaintTextWidth(row.Label, 11, 400)
+		}
+		w = max(w, rw)
 	}
 	w += 16
-	h := float32(10 + len(lines)*15)
+	titleH := float32(0)
+	if title != "" {
+		titleH = 16
+	}
+	h := 12 + titleH + float32(len(rows))*16
 	bx := min(max(x+12, r.X+4), max(r.X+4, r.X+r.W-w-4))
 	by := min(max(y-h-8, r.Y+4), max(r.Y+4, r.Y+r.H-h-4))
 	pt.Fill(ui.Rect{X: bx, Y: by, W: w, H: h}, p.Popover, 6)
 	pt.Stroke(ui.Rect{X: bx, Y: by, W: w, H: h}, p.Border, 6, 1)
-	for i, line := range lines {
-		weight := 400
-		if i == 0 {
-			weight = 600
+	if title != "" {
+		ternPaintText(pt, title, bx+8, by+15, 10.5, 500, p.MutedForeground, "left")
+	}
+	rowY := by + 6 + titleH + 11
+	for _, row := range rows {
+		k := bx + 8
+		switch row.Key {
+		case 'l':
+			pt.Line(k, rowY-3.5, k+8, rowY-3.5, 2, row.Col)
+		case 's':
+			pt.Fill(ui.Rect{X: k, Y: rowY - 7, W: 7, H: 7}, row.Col, 2)
+		case 'd':
+			pt.FillCircle(k+3.5, rowY-3.5, 3, row.Col)
 		}
-		ternPaintText(pt, line, bx+8, by+14+float32(i)*15, 11, weight, p.PopoverForeground, "left")
+		vx := bx + 8
+		if row.Key != 0 {
+			vx += 13
+		}
+		vw := ternPaintTextWidth(row.Value, 11.5, 600)
+		ternPaintText(pt, row.Value, vx, rowY, 11.5, 600, p.PopoverForeground, "left")
+		if row.Label != "" {
+			ternPaintText(pt, row.Label, vx+vw+6, rowY, 11, 400, p.MutedForeground, "left")
+		}
+		rowY += 16
+	}
+}
+
+func ternPaintDashedLine(pt *ui.Painter, x0, y0, x1, y1, width, dash, gap float32, col ui.Color) {
+	dx, dy := x1-x0, y1-y0
+	length := float32(math.Hypot(float64(dx), float64(dy)))
+	if length <= 0 {
+		return
+	}
+	ux, uy := dx/length, dy/length
+	for d := float32(0); d < length; d += dash + gap {
+		e := min(d+dash, length)
+		pt.Line(x0+ux*d, y0+uy*d, x0+ux*e, y0+uy*e, width, col)
+	}
+}
+
+// ternPaintChartMarks draws reference marks as a dashed secondary-ink
+// line labelled at the right edge with its name and value.
+func ternPaintChartMarks(pt *ui.Painter, p *theme.Palette, spec *ternChartSpec, y ternScale, plot ui.Rect) {
+	for _, m := range spec.Marks {
+		if !y.Valid(m.Value) {
+			continue
+		}
+		mp := plot.Y + (1-y.At(m.Value))*plot.H
+		ternPaintDashedLine(pt, plot.X, mp, plot.X+plot.W, mp, 1.5, 6, 4, p.MutedForeground)
+		lab := ternChartValueLabel(m.Value, spec.Unit, spec.YLog)
+		if m.Title != "" {
+			if strings.Contains(m.Title, lab) {
+				lab = m.Title
+			} else {
+				lab = m.Title + " " + lab
+			}
+		}
+		ly := mp - 5
+		if ly < plot.Y+10 {
+			ly = mp + 13
+		}
+		ternPaintText(pt, lab, plot.X+plot.W-2, ly, 10, 500, p.MutedForeground, "right")
 	}
 }
 
@@ -783,9 +1017,34 @@ func ternBarRect(plot ui.Rect, x, w, f0, f1 float32) ui.Rect {
 	return ui.Rect{X: x, Y: plot.Y + (1-hi)*plot.H, W: max(1, w), H: max(1, (hi-lo)*plot.H)}
 }
 
+// ternPaintBar fills a bar with its data end rounded and its baseline
+// square.
+func ternPaintBar(pt *ui.Painter, r ui.Rect, col ui.Color, radius float32, up bool) {
+	radius = min(radius, r.W/2)
+	if radius <= 0.5 || r.H <= radius+0.5 {
+		pt.Fill(r, col, 0)
+		return
+	}
+	var path ui.Path
+	if up {
+		path.MoveTo(r.X, r.Y+r.H).LineTo(r.X, r.Y+radius).
+			QuadTo(r.X, r.Y, r.X+radius, r.Y).
+			LineTo(r.X+r.W-radius, r.Y).
+			QuadTo(r.X+r.W, r.Y, r.X+r.W, r.Y+radius).
+			LineTo(r.X+r.W, r.Y+r.H).Close()
+	} else {
+		path.MoveTo(r.X, r.Y).LineTo(r.X, r.Y+r.H-radius).
+			QuadTo(r.X, r.Y+r.H, r.X+radius, r.Y+r.H).
+			LineTo(r.X+r.W-radius, r.Y+r.H).
+			QuadTo(r.X+r.W, r.Y+r.H, r.X+r.W, r.Y+r.H-radius).
+			LineTo(r.X+r.W, r.Y).Close()
+	}
+	pt.FillPath(&path, col)
+}
+
 func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
 	legendLabels, legendColors := ternChartLegendItems(spec, p)
-	ternPaintLegend(pt, r, p, legendLabels, legendColors)
+	ternPaintLegend(pt, r, p, legendLabels, legendColors, "bars")
 	plot := ternChartPlotRect(r, spec, len(legendLabels) > 1)
 	vals := ternChartValues(spec)
 	y, ok := ternChartAxisScale(spec, vals, spec.Marks, true)
@@ -806,7 +1065,7 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 		if !y.Valid(v) {
 			return
 		}
-		pt.Fill(ternBarRect(plot, x, w, zeroFrac, y.At(v)), col, 2)
+		ternPaintBar(pt, ternBarRect(plot, x, w, zeroFrac, y.At(v)), col, 4, v >= 0)
 	}
 	nSeries := len(spec.Series)
 	for i := range spec.Labels {
@@ -815,7 +1074,7 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 		bw := (span.Hi - span.Lo) * plot.W
 		if nSeries == 1 {
 			if i < len(spec.Series[0].Values) {
-				drawBar(bx+bw*0.1, bw*0.8, spec.Series[0].Values[i], colors[0])
+				drawBar(bx+bw*0.1, bw*0.8, spec.Series[0].Values[i], ternSeriesAt(colors, p, 0))
 			}
 			continue
 		}
@@ -840,7 +1099,14 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 				if spec.YLog && base <= 0 {
 					y0 = 0
 				}
-				pt.Fill(ternBarRect(plot, bx+bw*0.15, bw*0.7, y0, y1), colors[si%len(colors)], 2)
+				seg := ternBarRect(plot, bx+bw*0.15, bw*0.7, y0, y1)
+				if base != 0 && seg.H > 4 {
+					seg.H -= 2
+					if v < 0 {
+						seg.Y += 2
+					}
+				}
+				ternPaintBar(pt, seg, ternSeriesAt(colors, p, si), 3, v >= 0)
 			}
 			continue
 		}
@@ -849,19 +1115,18 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 			if i >= len(se.Values) {
 				continue
 			}
-			drawBar(bx+float32(si)*slot+slot*0.12, slot*0.76, se.Values[i], colors[si%len(colors)])
+			drawBar(bx+float32(si)*slot+slot*0.12, slot*0.76, se.Values[i], ternSeriesAt(colors, p, si))
 		}
 	}
-	for _, m := range spec.Marks {
-		if !y.Valid(m.Value) {
-			continue
-		}
-		mp := plot.Y + (1-y.At(m.Value))*plot.H
-		pt.Line(plot.X, mp, plot.X+plot.W, mp, 1, ternWarning(p))
-	}
+	ternPaintChartMarks(pt, p, spec, y, plot)
 	if px, py, in := pt.Pointer(); in && px >= plot.X && px <= plot.X+plot.W && py >= plot.Y && py <= plot.Y+plot.H {
 		if idx, ok := band.Index((px - plot.X) / plot.W); ok && idx < len(spec.Labels) {
-			lines := []string{spec.Labels[idx]}
+			span := band.Band(idx)
+			pt.Fill(ui.Rect{
+				X: plot.X + span.Lo*plot.W, Y: plot.Y,
+				W: (span.Hi - span.Lo) * plot.W, H: plot.H,
+			}, p.Foreground.Alpha(0.045), 4)
+			rows := []ternTipRow{}
 			for si, se := range spec.Series {
 				if idx >= len(se.Values) || !y.Valid(se.Values[idx]) {
 					continue
@@ -870,20 +1135,21 @@ func ternPaintBars(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartS
 				if label == "" && len(spec.Series) > 1 {
 					label = "Series " + strconv.Itoa(si+1)
 				}
-				line := ternChartValueLabel(se.Values[idx], spec.Unit, spec.YLog)
-				if label != "" {
-					line = label + " " + line
-				}
-				lines = append(lines, line)
+				rows = append(rows, ternTipRow{
+					Label: label,
+					Value: ternChartValueLabel(se.Values[idx], spec.Unit, spec.YLog),
+					Col:   ternSeriesAt(colors, p, si),
+					Key:   's',
+				})
 			}
-			ternChartTooltip(pt, p, r, px, py, lines)
+			ternChartTooltip(pt, p, r, px, py, spec.Labels[idx], rows)
 		}
 	}
 }
 
 func ternPaintLines(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
 	legendLabels, legendColors := ternChartLegendItems(spec, p)
-	ternPaintLegend(pt, r, p, legendLabels, legendColors)
+	ternPaintLegend(pt, r, p, legendLabels, legendColors, spec.Kind)
 	plot := ternChartPlotRect(r, spec, len(legendLabels) > 1)
 	y, ok := ternChartAxisScale(spec, ternChartValues(spec), spec.Marks, true)
 	if !ok {
@@ -903,7 +1169,7 @@ func ternPaintLines(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 	ternChartXLabels(pt, p, spec.Labels, plot, xAt)
 	colors := ternSeriesColors(p)
 	for si, se := range spec.Series {
-		col := colors[si%len(colors)]
+		col := ternSeriesAt(colors, p, si)
 		if spec.Kind == "area" {
 			baseFrac := y.At(0)
 			if spec.YLog {
@@ -936,7 +1202,10 @@ func ternPaintLines(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 				area.LineTo(lastX, baseY).Close()
 			}
 			if hasArea {
-				pt.FillPath(&area, col.Alpha(0.16))
+				pt.FillPathGradient(&area, ui.LinearGradient{
+					Angle: 180,
+					Stops: []ui.GradientStop{{Color: col.Alpha(0.10), At: 0}, {Color: col.Alpha(0.01), At: 1}},
+				})
 			}
 		}
 		var line ui.Path
@@ -959,25 +1228,23 @@ func ternPaintLines(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 		if hasLine {
 			pt.StrokePath(&line, 2, col)
 		}
-		for i, v := range se.Values {
-			if !y.Valid(v) {
-				continue
+		if len(se.Values) <= 24 {
+			for i, v := range se.Values {
+				if !y.Valid(v) {
+					continue
+				}
+				mx, my := plot.X+xAt(i)*plot.W, plot.Y+(1-y.At(v))*plot.H
+				pt.FillCircle(mx, my, 4.5, p.Card)
+				pt.FillCircle(mx, my, 2.5, col)
 			}
-			pt.FillCircle(plot.X+xAt(i)*plot.W, plot.Y+(1-y.At(v))*plot.H, 2.5, col)
 		}
 	}
-	for _, m := range spec.Marks {
-		if !y.Valid(m.Value) {
-			continue
-		}
-		mp := plot.Y + (1-y.At(m.Value))*plot.H
-		pt.Line(plot.X, mp, plot.X+plot.W, mp, 1, ternWarning(p))
-	}
+	ternPaintChartMarks(pt, p, spec, y, plot)
 	if spec.Last && len(spec.Series) == 1 {
 		se := spec.Series[0]
 		for i := len(se.Values) - 1; i >= 0; i-- {
 			if y.Valid(se.Values[i]) {
-				ternPaintText(pt, ternChartValueLabel(se.Values[i], spec.Unit, spec.YLog), plot.X+plot.W-4, plot.Y+12, 11, 600, colors[0], "right")
+				ternPaintText(pt, ternChartValueLabel(se.Values[i], spec.Unit, spec.YLog), plot.X+plot.W-4, plot.Y+12, 11, 600, p.Foreground, "right")
 				break
 			}
 		}
@@ -986,31 +1253,31 @@ func ternPaintLines(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 		idx := int(math.Round(float64((px - plot.X) / plot.W * float32(max(1, n-1)))))
 		idx = max(0, min(n-1, idx))
 		x := plot.X + xAt(idx)*plot.W
-		pt.Line(x, plot.Y, x, plot.Y+plot.H, 1, p.Border)
-		lines := []string{}
+		ternPaintDashedLine(pt, x, plot.Y, x, plot.Y+plot.H, 1, 4, 4, p.Foreground.Alpha(0.25))
+		title := ""
 		if idx < len(spec.Labels) {
-			lines = append(lines, spec.Labels[idx])
+			title = spec.Labels[idx]
+		} else {
+			title = strconv.Itoa(idx)
 		}
+		rows := []ternTipRow{}
 		for si, se := range spec.Series {
 			if idx >= len(se.Values) || !y.Valid(se.Values[idx]) {
 				continue
 			}
 			yp := plot.Y + (1-y.At(se.Values[idx]))*plot.H
-			pt.FillCircle(x, yp, 3.5, colors[si%len(colors)])
-			line := ternChartValueLabel(se.Values[idx], spec.Unit, spec.YLog)
-			if se.Label != "" {
-				line = se.Label + " " + line
-			}
-			lines = append(lines, line)
+			col := ternSeriesAt(colors, p, si)
+			pt.FillCircle(x, yp, 6, col.Alpha(0.22))
+			pt.FillCircle(x, yp, 4.5, p.Card)
+			pt.FillCircle(x, yp, 3, col)
+			rows = append(rows, ternTipRow{
+				Label: se.Label,
+				Value: ternChartValueLabel(se.Values[idx], spec.Unit, spec.YLog),
+				Col:   col,
+				Key:   'l',
+			})
 		}
-		if len(lines) == 0 {
-			if len(spec.Labels) > 0 {
-				lines = append(lines, spec.Labels[idx%len(spec.Labels)])
-			} else {
-				lines = append(lines, strconv.Itoa(idx))
-			}
-		}
-		ternChartTooltip(pt, p, r, px, py, lines)
+		ternChartTooltip(pt, p, r, px, py, title, rows)
 	}
 }
 
@@ -1024,7 +1291,8 @@ func ternPaintSpark(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 	if !ok {
 		return
 	}
-	col := ternSeriesColors(p)[0]
+	colors := ternSeriesColors(p)
+	col := ternSeriesAt(colors, p, 0)
 	n := len(vals)
 	step := plot.W / float32(n)
 	barW := max(1, step*0.72)
@@ -1045,40 +1313,24 @@ func ternPaintSpark(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 			if idx < len(spec.Labels) {
 				label = spec.Labels[idx]
 			}
-			lines := []string{}
-			if label != "" {
-				lines = append(lines, label)
-			}
-			lines = append(lines, ternChartValueLabel(vals[idx], spec.Unit, spec.YLog))
-			ternChartTooltip(pt, p, r, px, py, lines)
+			ternChartTooltip(pt, p, r, px, py, label, []ternTipRow{{
+				Value: ternChartValueLabel(vals[idx], spec.Unit, spec.YLog),
+				Col:   col,
+				Key:   's',
+			}})
 		}
 	}
 }
 
-func ternArcPath(cx, cy, radius, start, end float32) *ui.Path {
-	path := &ui.Path{}
-	steps := max(2, int(math.Abs(float64(end-start))/8))
-	for i := 0; i <= steps; i++ {
-		a := start + (end-start)*float32(i)/float32(steps)
-		x := cx + radius*float32(math.Cos(float64(a)))
-		y := cy + radius*float32(math.Sin(float64(a)))
-		if i == 0 {
-			path.MoveTo(x, y)
-		} else {
-			path.LineTo(x, y)
-		}
-	}
-	return path
+type ternChartSlice struct {
+	label string
+	value float64
+	col   ui.Color
 }
 
-func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
-	type seg struct {
-		label string
-		val   float64
-		col   ui.Color
-	}
+func ternChartDonutSlices(spec *ternChartSpec, p *theme.Palette) ([]ternChartSlice, float64) {
 	colors := ternSeriesColors(p)
-	var segs []seg
+	var segs []ternChartSlice
 	total := 0.0
 	if len(spec.Series) == 1 {
 		se := spec.Series[0]
@@ -1094,7 +1346,7 @@ func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 			} else {
 				label = strconv.Itoa(i + 1)
 			}
-			segs = append(segs, seg{label, v, colors[i%len(colors)]})
+			segs = append(segs, ternChartSlice{label, v, ternSeriesAt(colors, p, i)})
 			total += v
 		}
 	} else {
@@ -1106,18 +1358,43 @@ func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 			if v < 0 {
 				v = 0
 			}
-			segs = append(segs, seg{se.Label, v, colors[i%len(colors)]})
+			label := se.Label
+			if label == "" {
+				label = "Series " + strconv.Itoa(i+1)
+			}
+			segs = append(segs, ternChartSlice{label, v, ternSeriesAt(colors, p, i)})
 			total += v
 		}
 	}
+	return segs, total
+}
+
+func ternArcPath(cx, cy, radius, start, end float32) *ui.Path {
+	path := &ui.Path{}
+	steps := max(12, int(math.Ceil(math.Abs(float64(end-start))/0.06)))
+	for i := 0; i <= steps; i++ {
+		a := start + (end-start)*float32(i)/float32(steps)
+		x := cx + radius*float32(math.Cos(float64(a)))
+		y := cy + radius*float32(math.Sin(float64(a)))
+		if i == 0 {
+			path.MoveTo(x, y)
+		} else {
+			path.LineTo(x, y)
+		}
+	}
+	return path
+}
+
+func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
+	segs, total := ternChartDonutSlices(spec, p)
 	wide := r.W >= 360
 	cx, cy := r.X+r.W/2, r.Y+r.H*0.44
-	outer := min(r.W, r.H) * 0.32
+	outer := min(r.W, r.H) * 0.34
 	if wide {
 		cx, cy = r.X+r.W*0.30, r.Y+r.H/2
-		outer = min(r.H*0.38, r.W*0.20)
+		outer = min(r.H*0.39, r.W*0.20)
 	}
-	inner := outer * 0.62
+	inner := outer * 0.68
 	if spec.Pie {
 		inner = 0
 	}
@@ -1130,21 +1407,21 @@ func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 		ternPaintText(pt, "0", cx, cy+5, 18, 600, p.Foreground, "center")
 	} else {
 		if !spec.Pie {
-			pt.StrokePath(ternArcPath(cx, cy, (outer+inner)/2, 0, 2*math.Pi), outer-inner, p.Border.Alpha(0.35))
+			pt.StrokePath(ternArcPath(cx, cy, (outer+inner)/2, 0, 2*math.Pi), outer-inner, p.Border.Alpha(0.28))
 		}
 		start := float32(-math.Pi / 2)
-		gap := float32(0.035)
+		gap := float32(0.03)
 		if len(segs) == 1 {
 			gap = 0
 		}
 		for _, s := range segs {
-			sweep := float32(s.val/total) * 2 * float32(math.Pi)
+			sweep := float32(s.value/total) * 2 * float32(math.Pi)
 			a0, a1 := start+gap/2, start+sweep-gap/2
 			if a1 > a0 {
 				if spec.Pie {
 					path := &ui.Path{}
 					path.MoveTo(cx, cy)
-					steps := max(2, int(math.Abs(float64(a1-a0))/8))
+					steps := max(12, int(math.Ceil(math.Abs(float64(a1-a0))/0.06)))
 					for i := 0; i <= steps; i++ {
 						a := a0 + (a1-a0)*float32(i)/float32(steps)
 						path.LineTo(cx+outer*float32(math.Cos(float64(a))), cy+outer*float32(math.Sin(float64(a))))
@@ -1161,23 +1438,30 @@ func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 		if totalText == "" {
 			totalText = ternFormatFloat(total)
 		}
-		ternPaintText(pt, totalText, cx, cy+5, 18, 600, p.Foreground, "center")
+		ternPaintText(pt, totalText, cx, cy+6, 19, 600, p.Foreground, "center")
 	}
 	if spec.Caption != "" {
 		ternPaintText(pt, spec.Caption, cx, cy+24, 10, 400, p.MutedForeground, "center")
 	}
-	legX, legY := r.X+r.W*0.58, r.Y+26
+	legX, legY := r.X+r.W*0.56, r.Y+28
 	if !wide {
-		legX, legY = r.X+r.W*0.62, r.Y+18
+		legX, legY = r.X+r.W*0.60, r.Y+18
 	}
 	for i, s := range segs {
 		if i >= 10 {
 			break
 		}
-		y := legY + float32(i)*18
-		pt.FillCircle(legX+4, y-3, 3, s.col)
-		ternPaintText(pt, s.label, legX+12, y, 10.5, 500, p.Foreground, "left")
-		ternPaintText(pt, ternFormatFloat(s.val), r.X+r.W-10, y, 10.5, 500, p.MutedForeground, "right")
+		y := legY + float32(i)*20
+		pt.Fill(ui.Rect{X: legX, Y: y - 7, W: 7.5, H: 7.5}, s.col, 2.5)
+		ternPaintText(pt, s.label, legX+14, y, 11, 500, p.Foreground, "left")
+		valStr := ternFormatFloat(s.value) + spec.Unit
+		if total > 0 {
+			pct := ternFormatFloat(s.value/total*100) + "%"
+			ternPaintText(pt, pct, r.X+r.W-12, y, 10.5, 400, p.MutedForeground, "right")
+			ternPaintText(pt, valStr, r.X+r.W-64, y, 11, 600, p.Foreground.Alpha(0.88), "right")
+		} else {
+			ternPaintText(pt, valStr, r.X+r.W-12, y, 11, 500, p.MutedForeground, "right")
+		}
 	}
 	if px, py, in := pt.Pointer(); in && total > 0 {
 		dx, dy := px-cx, py-cy
@@ -1193,16 +1477,18 @@ func ternPaintDonut(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChart
 			}
 			cum := float32(0)
 			for _, s := range segs {
-				sweep := float32(s.val/total) * 2 * math.Pi
+				sweep := float32(s.value/total) * 2 * math.Pi
 				if rel >= cum && rel <= cum+sweep {
 					pct := 0.0
 					if total > 0 {
-						pct = s.val / total * 100
+						pct = s.value / total * 100
 					}
-					ternChartTooltip(pt, p, r, px, py, []string{
-						s.label,
-						ternFormatFloat(s.val) + spec.Unit + " · " + ternFormatFloat(pct) + "%",
-					})
+					ternChartTooltip(pt, p, r, px, py, s.label, []ternTipRow{{
+						Label: ternFormatFloat(pct) + "%",
+						Value: ternFormatFloat(s.value) + spec.Unit,
+						Col:   s.col,
+						Key:   'd',
+					}})
 					break
 				}
 				cum += sweep
@@ -1226,7 +1512,8 @@ func ternPaintHeatmap(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternCha
 		}
 	}
 	lo, hi := chart.Extent(vals...)
-	base := ternSeriesColors(p)[0]
+	colors := ternSeriesColors(p)
+	base := ternSeriesAt(colors, p, 0)
 	cw, ch := plot.W/float32(cols), plot.H/float32(rows)
 	for ri, row := range cells {
 		y := plot.Y + float32(ri)*ch
@@ -1267,14 +1554,16 @@ func ternPaintHeatmap(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternCha
 		ci := int((px - plot.X) / max(1, cw))
 		ri := int((py - plot.Y) / max(1, ch))
 		if ri >= 0 && ri < len(cells) && ci >= 0 && ci < len(cells[ri]) && !math.IsNaN(cells[ri][ci]) {
-			ternChartTooltip(pt, p, r, px, py, []string{spec.Rows[ri] + " · " + spec.Cols[ci], ternFormatFloat(cells[ri][ci])})
+			ternChartTooltip(pt, p, r, px, py, spec.Rows[ri]+" · "+spec.Cols[ci], []ternTipRow{{
+				Value: ternFormatFloat(cells[ri][ci]),
+			}})
 		}
 	}
 }
 
 func ternPaintScatter(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternChartSpec) {
 	legendLabels, legendColors := ternChartLegendItems(spec, p)
-	ternPaintLegend(pt, r, p, legendLabels, legendColors)
+	ternPaintLegend(pt, r, p, legendLabels, legendColors, "scatter")
 	plot := ternChartPlotRect(r, spec, len(legendLabels) > 1)
 	x, y, ok := ternChartScatterScales(spec)
 	if !ok {
@@ -1329,11 +1618,13 @@ func ternPaintScatter(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternCha
 			g = q.Token
 		}
 		gi := groups[g]
-		col := colors[gi%len(colors)]
+		col := ternSeriesAt(colors, p, gi)
 		if dim[i] {
 			col = col.Alpha(0.35)
 		}
-		pt.FillCircle(plot.X+x.At(q.X)*plot.W, plot.Y+(1-y.At(q.Y))*plot.H, 4, col)
+		qx, qy := plot.X+x.At(q.X)*plot.W, plot.Y+(1-y.At(q.Y))*plot.H
+		pt.FillCircle(qx, qy, 5.5, p.Card)
+		pt.FillCircle(qx, qy, 3.5, col)
 	}
 	if px, py, in := pt.Pointer(); in && px >= plot.X-8 && px <= plot.X+plot.W+8 && py >= plot.Y-8 && py <= plot.Y+plot.H+8 {
 		best, bd := -1, float32(14)
@@ -1353,7 +1644,10 @@ func ternPaintScatter(pt *ui.Painter, r ui.Rect, p *theme.Palette, spec *ternCha
 			if label == "" {
 				label = "Point"
 			}
-			ternChartTooltip(pt, p, r, px, py, []string{label, "x " + ternChartValueLabel(q.X, "", spec.XLog) + " · y " + ternChartValueLabel(q.Y, spec.Unit, spec.YLog)})
+			ternChartTooltip(pt, p, r, px, py, label, []ternTipRow{
+				{Label: "x", Value: ternChartValueLabel(q.X, "", spec.XLog)},
+				{Label: "y", Value: ternChartValueLabel(q.Y, spec.Unit, spec.YLog)},
+			})
 		}
 	}
 }

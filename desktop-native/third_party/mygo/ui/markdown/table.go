@@ -93,14 +93,14 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 			}
 			grid = ui.Column(c).Grow(0).Basis(sum).Shrink(1).MinWidth(least).Role(ui.RoleTable)
 		} else if th.TableFill {
-			grid = ui.Column(c).Border(1, th.TableBorder).Grow(1).Shrink(1).Role(ui.RoleTable)
+			grid = ui.Column(c).Border(1, th.TableBorder).Radius(10).Clip().Grow(1).Shrink(1).Role(ui.RoleTable)
 		} else {
-			grid = ui.Column(c).Border(1, th.TableBorder).Radius(th.em(0.3)).Clip().Shrink(0).Role(ui.RoleTable)
+			grid = ui.Column(c).Border(1, th.TableBorder).Radius(10).Clip().Shrink(0).Role(ui.RoleTable)
 		}
 		if th.TableNoFrame {
 			grid.Border(0, ui.Color{})
 		} else if th.TableFit {
-			grid.Border(1, th.TableBorder)
+			grid.Border(1, th.TableBorder).Radius(10).Clip()
 		}
 		grid.Children(func() {
 			n := 0
@@ -109,6 +109,8 @@ func (st *viewState) table(c *ui.Context, i int, base spanStyle) ui.Element {
 				rowEl := ui.Row(c).Role(ui.RoleRow).AlignItems(ui.Stretch)
 				if row.Header {
 					rowEl.Background(th.TableHeader)
+				} else if rowEl.Hovered() {
+					rowEl.Background(th.TableHeader.Alpha(0.55))
 				} else if n%2 == 1 && th.TableStripe.A > 0 {
 					rowEl.Background(th.TableStripe)
 				} else if th.TableBody.A > 0 {
