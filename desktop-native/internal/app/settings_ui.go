@@ -237,7 +237,7 @@ func (a *App) settingsUI(c *ui.Context, p *theme.Palette) {
 						s.set("ui.replyStyle", v)
 					}
 				}}))
-			// Window material (tern_glass.go): Tern-style frosted glass. It
+			// Window material (glass.go): frosted glass. It
 			// applies at once, as the theme does. Linux and the browser have
 			// no window material to apply, so the whole block is hidden
 			// there rather than showing no-op controls.

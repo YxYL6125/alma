@@ -11,7 +11,7 @@ import (
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
-// Tern-style window glass: a configurable translucent window material
+// Window glass: a configurable translucent window material
 // (solid, clear or Liquid Glass), with its own opacity, pane opacity,
 // backdrop blur radius and glass frost. Solid is the default, so the
 // existing opaque look is unchanged until the user picks clear or glass.
@@ -46,7 +46,7 @@ const (
 	glassKeyFrost       = "ui.glassFrost"
 
 	glassDefaultOpacity     = 72
-	glassDefaultPaneOpacity = 80 // Tern's pane model: panes replace the window tint, so the default sits at 0.80 rather than stacking past it
+	glassDefaultPaneOpacity = 80 // pane model: panes replace the window tint, so the default sits at 0.80 rather than stacking past it
 	glassDefaultBlur        = 48
 	glassDefaultFrost       = 50
 )
@@ -122,13 +122,12 @@ func parseWindowAppearance(tree map[string]any) WindowAppearance {
 }
 
 // glassSurfaceAlphas resolves the surface opacities for cfg: the sidebar
-// (window opacity) and the main pane (pane opacity). Tern's pane model
-// (picker.rs glass_alpha, style.css pane-a): panes replace the window
-// tint instead of stacking over it, so the root is painted transparent
-// under them and each surface carries its own alpha. Solid is fully
-// opaque. Dark mode uses the opacities as set; light mode lifts each
-// halfway toward opaque (Tern's perceptual lift) so dark text on white
-// paper stays legible over pale glass.
+// (window opacity) and the main pane (pane opacity). In the pane model
+// panes replace the window tint instead of stacking over it, so the root
+// is painted transparent under them and each surface carries its own
+// alpha. Solid is fully opaque. Dark mode uses the opacities as set;
+// light mode lifts each halfway toward opaque so dark text on white paper
+// stays legible over pale glass.
 func glassSurfaceAlphas(cfg WindowAppearance, dark bool) (sidebarA, paneA float32) {
 	if cfg.Material == WindowMaterialSolid || cfg.Material == "" {
 		return 1, 1
@@ -349,17 +348,18 @@ func (a *App) glassPalette(p *theme.Palette) *theme.Palette {
 	q := *p
 	q.Background = p.Background.Alpha(paneA)
 	q.Sidebar = p.Sidebar.Alpha(sidebarA)
+	q.Glass, q.Frost = true, cfg.Frost
 	return &q
 }
 
 // glassFrostSigma scales a backdrop blur sigma by ui.glassFrost: 1x at
 // the default 50%, lighter frost blurs less and heavier frost more. It
-// only applies while a translucent window material is active.
-func glassFrostSigma(sigma float32) float32 {
-	if !vbGlass {
+// only applies while a translucent window material is active (p.Glass).
+func glassFrostSigma(p *theme.Palette, sigma float32) float32 {
+	if p == nil || !p.Glass {
 		return sigma
 	}
-	return sigma * (0.5 + vbFrost)
+	return sigma * (0.5 + p.Frost)
 }
 
 // syncWindowAppearance applies the window material to every Alma window

@@ -346,7 +346,7 @@ func (a *App) openSettingsWindow() {
 }
 
 // settingsWindowOptions are the Settings window's creation options: the
-// user's window material (tern_glass.go), and on Windows BackdropReady so
+// user's window material (glass.go), and on Windows BackdropReady so
 // picking Clear or Liquid Glass while Settings is open takes effect in this
 // window without reopening it (the redirection-bitmap style is fixed at
 // creation). Kept separate so tests can check them.
@@ -618,7 +618,7 @@ func (a *App) applySettings(tree map[string]any) {
 	if a.win != nil {
 		a.win.Invalidate()
 	}
-	a.syncWindowAppearance() // tern_glass.go: apply a changed window material
+	a.syncWindowAppearance() // glass.go: apply a changed window material
 }
 
 // ---- view ----
@@ -653,16 +653,14 @@ func (a *App) SettingsView(c *ui.Context) {
 	a.w3Begin(p, s.win) // w3_retro.go
 	a.glassReduceTransparency = c.Preferences().ReduceTransparency
 	a.glassSystemRT, a.glassSystemKnown = a.glassReduceTransparency, true
-	// Tern glass (tern_glass.go): Settings uses the same translucent
-	// material as the main window; the root is transparent and the sidebar
-	// and page replace the window tint with their own alpha.
+	// Glass (glass.go): Settings uses the same translucent material as the
+	// main window; the root is transparent and the sidebar and page replace
+	// the window tint with their own alpha.
 	glassOn := a.glassOn(c)
-	vbGlass = glassOn
 	rootFill := p.Background
 	if glassOn {
-		vbFrost = a.windowAppearance().Frost
-		rootFill = ui.Transparent
 		p = a.glassPalette(p)
+		rootFill = ui.Transparent
 		c.Root().Background(ui.Transparent)
 	}
 	a.syncWindowAppearance()

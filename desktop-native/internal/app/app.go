@@ -245,7 +245,7 @@ type App struct {
 	launchTree   map[string]any // the settings row read before the backend answered; all there is client-only (gd1_client_settings.go)
 	launchTC     map[string]any // themeConfig read before the backend answered (gd1_launch_theme.go)
 	launchUI     map[string]any // ui, likewise (uiLocal)
-	// The window material last applied (tern_glass.go), and the desktop's
+	// The window material last applied (glass.go), and the desktop's
 	// Reduce Transparency as the last frame read it (glassSystemRT is the
 	// value read before the first frame, for launch options).
 	glassApplied            WindowAppearance

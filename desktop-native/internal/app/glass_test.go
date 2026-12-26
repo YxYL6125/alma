@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestTernGlassParse(t *testing.T) {
+func TestGlassParse(t *testing.T) {
 	if got := parseWindowAppearance(nil); got != glassDefaults {
 		t.Fatalf("nil tree = %+v, want defaults %+v", got, glassDefaults)
 	}
@@ -58,8 +58,8 @@ func TestTernGlassParse(t *testing.T) {
 	}
 }
 
-func TestTernGlassAlphas(t *testing.T) {
-	// Panes replace the window tint (Tern's pane model), so there are only
+func TestGlassAlphas(t *testing.T) {
+	// Panes replace the window tint (the pane model), so there are only
 	// two surface alphas: the sidebar follows window opacity, the main pane
 	// follows pane opacity.
 	solid := WindowAppearance{Material: WindowMaterialSolid, Opacity: 0.4, PaneOpacity: 0.6}
@@ -70,31 +70,31 @@ func TestTernGlassAlphas(t *testing.T) {
 	}
 	// Dark uses the opacities as set.
 	cfg := WindowAppearance{Material: WindowMaterialGlass, Opacity: 0.4, PaneOpacity: 0.6}
-	if s, p := glassSurfaceAlphas(cfg, true); !ternNear(s, 0.4) || !ternNear(p, 0.6) {
+	if s, p := glassSurfaceAlphas(cfg, true); !nearFloat(s, 0.4) || !nearFloat(p, 0.6) {
 		t.Errorf("dark alphas = %v %v, want 0.4 0.6", s, p)
 	}
-	// Light lifts each halfway toward opaque (Tern's perceptual lift).
-	if s, p := glassSurfaceAlphas(cfg, false); !ternNear(s, 0.7) || !ternNear(p, 0.8) {
+	// Light lifts each halfway toward opaque (perceptual lift).
+	if s, p := glassSurfaceAlphas(cfg, false); !nearFloat(s, 0.7) || !nearFloat(p, 0.8) {
 		t.Errorf("light alphas = %v %v, want 0.7 0.8", s, p)
 	}
 	// Clear follows the same math as glass.
 	cfg.Material = WindowMaterialClear
-	if s, p := glassSurfaceAlphas(cfg, true); !ternNear(s, 0.4) || !ternNear(p, 0.6) {
+	if s, p := glassSurfaceAlphas(cfg, true); !nearFloat(s, 0.4) || !nearFloat(p, 0.6) {
 		t.Errorf("clear dark alphas = %v %v, want 0.4 0.6", s, p)
 	}
 	// Out-of-range opacities clamp to 0..1 before the lift.
 	wild := WindowAppearance{Material: WindowMaterialClear, Opacity: 3, PaneOpacity: -1}
-	if s, p := glassSurfaceAlphas(wild, true); !ternNear(s, 1) || !ternNear(p, 0) {
+	if s, p := glassSurfaceAlphas(wild, true); !nearFloat(s, 1) || !nearFloat(p, 0) {
 		t.Errorf("wild dark alphas = %v %v, want 1 0", s, p)
 	}
-	if s, p := glassSurfaceAlphas(wild, false); !ternNear(s, 1) || !ternNear(p, 0.5) {
+	if s, p := glassSurfaceAlphas(wild, false); !nearFloat(s, 1) || !nearFloat(p, 0.5) {
 		t.Errorf("wild light alphas = %v %v, want 1 0.5", s, p)
 	}
 }
 
-func ternNear(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }
+func nearFloat(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-5 }
 
-func TestTernGlassSettingsDefaults(t *testing.T) {
+func TestGlassSettingsDefaults(t *testing.T) {
 	want := map[string]any{
 		glassKeyMaterial:    "solid",
 		glassKeyOpacity:     float64(glassDefaultOpacity),
@@ -113,7 +113,7 @@ func TestTernGlassSettingsDefaults(t *testing.T) {
 	}
 }
 
-func TestTernGlassFallbacks(t *testing.T) {
+func TestGlassFallbacks(t *testing.T) {
 	a := New()
 	if got := a.effectiveWindowMaterial(WindowMaterialGlass); got != WindowMaterialGlass {
 		t.Fatalf("default effective = %q, want glass", got)
@@ -136,19 +136,28 @@ func TestTernGlassFallbacks(t *testing.T) {
 	}
 }
 
-func TestTernGlassPalette(t *testing.T) {
+func TestGlassPalette(t *testing.T) {
 	a := New()
 	raw := paletteDark
 	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "solid"}}
 	if got := a.glassPalette(raw); got != raw {
 		t.Fatal("solid material must keep the palette as is")
 	}
-	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "clear", "paneOpacity": float64(60), "windowOpacity": float64(50)}}
+	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "clear", "paneOpacity": float64(60), "windowOpacity": float64(50), "glassFrost": float64(25)}}
 	cfg := a.windowAppearance()
 	sidebarA, paneA := glassSurfaceAlphas(cfg, true)
 	q := a.glassPalette(raw)
 	if q == raw {
 		t.Fatal("glass material must return a palette copy")
+	}
+	if !q.Glass || !nearFloat(q.Frost, 0.25) {
+		t.Errorf("glass flags = %v, %v; want true, 0.25", q.Glass, q.Frost)
+	}
+	if got := glassFrostSigma(q, 8); !nearFloat(got, 6) {
+		t.Errorf("glassFrostSigma(8) = %v, want 6", got)
+	}
+	if got := glassFrostSigma(raw, 8); got != 8 {
+		t.Errorf("solid glassFrostSigma(8) = %v, want 8", got)
 	}
 	if math.Abs(float64(float32(q.Background.A)/255-paneA)) > 1.0/255 {
 		t.Errorf("pane alpha = %d, want ~%v", q.Background.A, paneA)
@@ -174,7 +183,37 @@ func TestTernGlassPalette(t *testing.T) {
 	}
 }
 
-func TestTernGlassSync(t *testing.T) {
+func TestGlassWindowIsolation(t *testing.T) {
+	a := New()
+	t.Cleanup(a.Close)
+	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "glass", "glassFrost": float64(0)}}
+	lightFrost := a.glassPalette(paletteDark)
+	a.settingsTree["ui"].(map[string]any)["glassFrost"] = float64(100)
+	heavyFrost := a.glassPalette(paletteDark)
+	if glassFrostSigma(lightFrost, 8) != 4 || glassFrostSigma(heavyFrost, 8) != 12 || glassFrostSigma(paletteDark, 8) != 8 {
+		t.Fatal("one window's frost changed another window's palette")
+	}
+
+	var fills [2]ui.Color
+	first := ui.NewTester(func(c *ui.Context) {
+		fills[0] = vbMicaFill(c, paletteDark, paletteDark.Sidebar, .35)
+		ui.Box(c).Fill().Background(fills[0])
+	}, 40, 40)
+	second := ui.NewTester(func(c *ui.Context) {
+		fills[1] = vbMicaFill(c, heavyFrost, heavyFrost.Sidebar, .35)
+		ui.Box(c).Fill().Background(fills[1])
+	}, 40, 40)
+	first.SetVibrancy(true)
+	first.Frame()
+	second.SetVibrancy(false)
+	second.Frame()
+	first.Frame()
+	if fills[0] != paletteDark.Sidebar.Alpha(.35) || fills[1] != heavyFrost.Sidebar {
+		t.Fatalf("window materials leaked across frames: %v", fills)
+	}
+}
+
+func TestGlassSync(t *testing.T) {
 	oldSet := glassSetWindow
 	defer func() { glassSetWindow = oldSet }()
 	type call struct {
@@ -263,7 +302,7 @@ func TestTernGlassSync(t *testing.T) {
 	}
 }
 
-func TestTernGlassRender(t *testing.T) {
+func TestGlassRender(t *testing.T) {
 	build := func(material string, opacity, paneOpacity float64, vib bool, dark bool) *ui.Tester {
 		a, _ := liveApp()
 		a.settingsTree = map[string]any{"ui": map[string]any{
@@ -393,7 +432,7 @@ func TestTernGlassRender(t *testing.T) {
 
 // glassControlsFor hides the window material controls on platforms that
 // cannot apply a material (Linux and the browser) and shows them elsewhere.
-func TestTernGlassControlsPlatforms(t *testing.T) {
+func TestGlassControlsPlatforms(t *testing.T) {
 	for goos, want := range map[string]bool{
 		"darwin": true, "windows": true, "linux": false, "js": false,
 	} {
@@ -405,7 +444,7 @@ func TestTernGlassControlsPlatforms(t *testing.T) {
 
 // The launch options already know Reduce Transparency and retro themes,
 // so a glass setting does not flash on the first frame.
-func TestTernGlassLaunchFallbacks(t *testing.T) {
+func TestGlassLaunchFallbacks(t *testing.T) {
 	// Glass launch tree: the window opens with the material and clear
 	// background.
 	a := New()
@@ -471,7 +510,7 @@ func TestTernGlassLaunchFallbacks(t *testing.T) {
 // The Settings window asks Windows to open without a redirection bitmap
 // (BackdropReady) so switching to glass while it is open takes effect
 // without reopening it.
-func TestTernGlassSettingsWindowOptions(t *testing.T) {
+func TestGlassSettingsWindowOptions(t *testing.T) {
 	a := New()
 	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "glass", "windowBlur": float64(60)}}
 	opts := a.settingsWindowOptions("Settings", true)
@@ -507,7 +546,7 @@ func TestTernGlassSettingsWindowOptions(t *testing.T) {
 
 // Settings uses the same non-stacking pane model: its page and sidebar
 // alpha match the main window's defaults (no compounding).
-func TestTernGlassSettingsRender(t *testing.T) {
+func TestGlassSettingsRender(t *testing.T) {
 	a := New()
 	a.settingsTree = map[string]any{"ui": map[string]any{"windowMaterial": "clear"}}
 	a.sw.tab, a.settingsTab = "ui", "ui"

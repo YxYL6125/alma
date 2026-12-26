@@ -81,7 +81,7 @@ func main() {
 			BackgroundColor:      "light-dark(#ffffff, #282c34)",
 			CornerRadius:         app.VbWindowCornerRadius(), // Layout.tsx rounded-[26px] on macOS
 			Vibrancy:             app.VbMainVibrancy(),       // Mica on Windows 11 (vb_window.go)
-			BackdropReady:        true,                       // Windows: may switch to a window material live (tern_glass.go)
+			BackdropReady:        true,                       // Windows: may switch to a window material live (glass.go)
 			Content:              ui.View(a.View),
 		}
 		if !a.Gd1ClientOnly(launchSettings()) { // gd1_launch.go: no backend, no ports, no local database writes
@@ -89,7 +89,7 @@ func main() {
 		}
 		a.Gd1LaunchTheme(launchSettings()) // gd1_launch_theme.go: open in Alma's theme, not the system's
 		opts.BackgroundColor = a.WindowBackground()
-		opts.Vibrancy = a.MainWindowVibrancy() // tern_glass.go: the user's window material
+		opts.Vibrancy = a.MainWindowVibrancy() // glass.go: the user's window material
 		opts.BackgroundBlur = a.MainWindowBlur()
 		opensLocal := a.Gd1OpensLocal()
 		if opensLocal && a.StartMinimized(launchSettings()) { // menus_a3.go: Start minimized
