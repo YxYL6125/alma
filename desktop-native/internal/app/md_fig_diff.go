@@ -16,7 +16,7 @@ import (
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
-type ternDiffLine struct {
+type diffLine struct {
 	kind    byte // ' ', '+', '-', '\\'
 	text    string
 	oldNo   int
@@ -27,28 +27,28 @@ type ternDiffLine struct {
 	hlEnd   int
 }
 
-type ternDiffHunk struct {
+type diffHunk struct {
 	header   string
 	oldStart int
 	newStart int
 	oldKnown bool
 	newKnown bool
-	lines    []ternDiffLine
+	lines    []diffLine
 }
 
-type ternDiffFile struct {
+type diffFile struct {
 	path   string
 	header []string
-	hunks  []ternDiffHunk
+	hunks  []diffHunk
 	digits int
 }
 
-type ternDiffState struct {
+type diffState struct {
 	unified  map[int]bool
 	copiedAt time.Time
 }
 
-func ternDiffHeader(line string) bool {
+func diffHeader(line string) bool {
 	for _, p := range []string{"diff ", "index ", "--- ", "+++ ", "new file", "deleted file", "similarity", "rename"} {
 		if strings.HasPrefix(line, p) {
 			return true
@@ -57,7 +57,7 @@ func ternDiffHeader(line string) bool {
 	return false
 }
 
-func ternDiffHeaderPath(line, marker, prefix string) string {
+func diffHeaderPath(line, marker, prefix string) string {
 	if !strings.HasPrefix(line, marker) {
 		return ""
 	}
@@ -67,12 +67,12 @@ func ternDiffHeaderPath(line, marker, prefix string) string {
 	return p
 }
 
-func ternDiffSectionPath(header []string) string {
+func diffSectionPath(header []string) string {
 	for _, line := range header {
-		if p := ternDiffHeaderPath(line, "+++ ", "b/"); p != "" {
+		if p := diffHeaderPath(line, "+++ ", "b/"); p != "" {
 			if p == "/dev/null" {
 				for _, line := range header {
-					if q := ternDiffHeaderPath(line, "--- ", "a/"); q != "" {
+					if q := diffHeaderPath(line, "--- ", "a/"); q != "" {
 						return q
 					}
 				}
@@ -91,7 +91,7 @@ func ternDiffSectionPath(header []string) string {
 	return ""
 }
 
-func ternDiffHunkStarts(line string) (old, new int, oldOK, newOK bool) {
+func diffHunkStarts(line string) (old, new int, oldOK, newOK bool) {
 	inner := strings.TrimPrefix(line, "@@")
 	if at := strings.Index(inner, "@@"); at >= 0 {
 		inner = inner[:at]
@@ -112,7 +112,7 @@ func ternDiffHunkStarts(line string) (old, new int, oldOK, newOK bool) {
 	return
 }
 
-func ternParseDiff(info, text string) []ternDiffFile {
+func parseDiff(info, text string) []diffFile {
 	if strings.TrimSpace(text) == "" {
 		return nil
 	}
@@ -121,8 +121,8 @@ func ternParseDiff(info, text string) []ternDiffFile {
 		infoPath = f[1]
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	var files []ternDiffFile
-	var file ternDiffFile
+	var files []diffFile
+	var file diffFile
 	old, new := 0, 0
 	oldOK, newOK := false, false
 	changed := false
@@ -132,21 +132,21 @@ func ternParseDiff(info, text string) []ternDiffFile {
 		startsFile := strings.HasPrefix(line, "diff ") || (inHunk && strings.HasPrefix(line, "--- ") && nextPlus)
 		if startsFile && (inHunk || len(file.header) > 0) {
 			files = append(files, file)
-			file = ternDiffFile{}
+			file = diffFile{}
 			old, new, oldOK, newOK = 0, 0, false, false
 		}
-		if startsFile || (!inHunk && ternDiffHeader(line)) {
+		if startsFile || (!inHunk && diffHeader(line)) {
 			file.header = append(file.header, line)
 			continue
 		}
 		if strings.HasPrefix(line, "@@") {
-			old, new, oldOK, newOK = ternDiffHunkStarts(line)
+			old, new, oldOK, newOK = diffHunkStarts(line)
 			changed = true
-			file.hunks = append(file.hunks, ternDiffHunk{header: line, oldStart: old, newStart: new, oldKnown: oldOK, newKnown: newOK})
+			file.hunks = append(file.hunks, diffHunk{header: line, oldStart: old, newStart: new, oldKnown: oldOK, newKnown: newOK})
 			continue
 		}
 		if len(file.hunks) == 0 {
-			file.hunks = append(file.hunks, ternDiffHunk{})
+			file.hunks = append(file.hunks, diffHunk{})
 		}
 		kind, body := byte(' '), line
 		if len(line) > 0 {
@@ -164,7 +164,7 @@ func ternParseDiff(info, text string) []ternDiffFile {
 		if kind == '+' || kind == '-' {
 			changed = true
 		}
-		dl := ternDiffLine{kind: kind, text: body, hlStart: -1, hlEnd: -1}
+		dl := diffLine{kind: kind, text: body, hlStart: -1, hlEnd: -1}
 		switch kind {
 		case ' ':
 			dl.oldNo, dl.oldOK, dl.newNo, dl.newOK = old, oldOK, new, newOK
@@ -201,11 +201,11 @@ func ternParseDiff(info, text string) []ternDiffFile {
 		if i == 0 && infoPath != "" {
 			f.path = infoPath
 		} else {
-			f.path = ternDiffSectionPath(f.header)
+			f.path = diffSectionPath(f.header)
 		}
 		for hi := range f.hunks {
 			h := &f.hunks[hi]
-			ternDiffEmphasize(h)
+			diffEmphasize(h)
 			for _, l := range h.lines {
 				for _, n := range []int{l.oldNo, l.newNo} {
 					if d := len(strconv.Itoa(n)); n > 0 && d > f.digits {
@@ -219,12 +219,12 @@ func ternParseDiff(info, text string) []ternDiffFile {
 	return out
 }
 
-type ternDiffToken struct {
+type diffToken struct {
 	start, end int
 }
 
-func ternDiffTokens(s string) []ternDiffToken {
-	var out []ternDiffToken
+func diffTokens(s string) []diffToken {
+	var out []diffToken
 	for i := 0; i < len(s); {
 		r, w := utf8.DecodeRuneInString(s[i:])
 		j := i + w
@@ -245,14 +245,14 @@ func ternDiffTokens(s string) []ternDiffToken {
 				j += w2
 			}
 		}
-		out = append(out, ternDiffToken{i, j})
+		out = append(out, diffToken{i, j})
 		i = j
 	}
 	return out
 }
 
-func ternWordDiff(a, b string) (a0, a1, b0, b1 int) {
-	ta, tb := ternDiffTokens(a), ternDiffTokens(b)
+func wordDiff(a, b string) (a0, a1, b0, b1 int) {
+	ta, tb := diffTokens(a), diffTokens(b)
 	pre := 0
 	for pre < len(ta) && pre < len(tb) && a[ta[pre].start:ta[pre].end] == b[tb[pre].start:tb[pre].end] {
 		pre++
@@ -278,7 +278,7 @@ func ternWordDiff(a, b string) (a0, a1, b0, b1 int) {
 	return
 }
 
-func ternDiffEmphasize(h *ternDiffHunk) {
+func diffEmphasize(h *diffHunk) {
 	for i := 0; i < len(h.lines); {
 		if h.lines[i].kind != '-' && h.lines[i].kind != '+' {
 			i++
@@ -295,29 +295,29 @@ func ternDiffEmphasize(h *ternDiffHunk) {
 		}
 		for k := 0; k < len(dels) && k < len(adds); k++ {
 			d, a := &h.lines[dels[k]], &h.lines[adds[k]]
-			a0, a1, b0, b1 := ternWordDiff(d.text, a.text)
+			a0, a1, b0, b1 := wordDiff(d.text, a.text)
 			d.hlStart, d.hlEnd = a0, a1
 			a.hlStart, a.hlEnd = b0, b1
 		}
 	}
 }
 
-func ternDiffTone(p *theme.Palette, kind byte) ui.Color {
+func diffTone(p *theme.Palette, kind byte) ui.Color {
 	switch kind {
 	case '+':
-		return ternSuccess(p)
+		return figSuccess(p)
 	case '-':
-		return ternDanger(p)
+		return figDanger(p)
 	case '\\':
 		return p.MutedForeground
 	}
 	return p.Foreground
 }
 
-// ternDiffLineTint is an added or removed line's row wash: the exact tints
-// hdcDiff gives the Edit tool's diff (hdc_items.go), so Tern diffs read
+// diffLineTint is an added or removed line's row wash: the exact tints
+// hdcDiff gives the Edit tool's diff (hdc_items.go), so diffs read
 // like Alma's own.
-func ternDiffLineTint(kind byte) ui.Color {
+func diffLineTint(kind byte) ui.Color {
 	switch kind {
 	case '+':
 		return ui.Hex("#87ae8d").Alpha(0.15)
@@ -327,7 +327,7 @@ func ternDiffLineTint(kind byte) ui.Color {
 	return ui.Color{}
 }
 
-func ternDiffSpans(text string, start, end int, tone ui.Color, p *theme.Palette) []ui.Span {
+func diffSpans(text string, start, end int, tone ui.Color, p *theme.Palette) []ui.Span {
 	if start < 0 || end <= start || start >= len(text) {
 		return []ui.Span{{Text: text, Font: theme.FontMono, Size: 12, Color: p.Foreground}}
 	}
@@ -346,7 +346,7 @@ func ternDiffSpans(text string, start, end int, tone ui.Color, p *theme.Palette)
 	return spans
 }
 
-func ternDiffFileStats(file ternDiffFile) (adds, dels int) {
+func diffFileStats(file diffFile) (adds, dels int) {
 	for _, h := range file.hunks {
 		for _, l := range h.lines {
 			if l.kind == '+' {
@@ -359,16 +359,16 @@ func ternDiffFileStats(file ternDiffFile) (adds, dels int) {
 	return adds, dels
 }
 
-func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
+func (a *App) diffBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		files := ternParseDiffCached(b.Info, b.Code())
+		files := parseDiffCached(b.Info, b.Code())
 		if len(files) == 0 {
-			ternFallbackCode(c, b, fallback)
+			fallbackCode(c, b, fallback)
 			return
 		}
-		box := ternFigureFrame(c, p)
-		st := ui.Local(box, "tern-diff", func() ternDiffState {
-			return ternDiffState{unified: map[int]bool{}}
+		box := figureFrame(c, p)
+		st := ui.Local(box, "figure-diff", func() diffState {
+			return diffState{unified: map[int]bool{}}
 		})
 		wash := p.Muted.Alpha(0.36)
 		if p.Dark {
@@ -383,7 +383,7 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 				if b.Open {
 					unified = true
 				}
-				adds, dels := ternDiffFileStats(file)
+				adds, dels := diffFileStats(file)
 				section := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0)
 				if idx > 0 {
 					section.BorderWidth(1, 0, 0, 0).BorderColor(p.CodeBlockEdge)
@@ -405,7 +405,7 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 							chip.Background(p.Muted)
 						}
 						chip.Children(func() {
-							ui.Icon(c, ternIcFile).Size(12, 12).TextColor(p.MutedForeground).Shrink(0)
+							ui.Icon(c, icFile).Size(12, 12).TextColor(p.MutedForeground).Shrink(0)
 							ui.Text(c, name).Font(theme.FontMono).FontSize(11.5).FontWeight(500).TextColor(p.Foreground).Unselectable().
 								SingleLine().Ellipsis("…").MinWidth(0).Shrink(1)
 						})
@@ -415,14 +415,14 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 						if adds > 0 || dels > 0 {
 							ui.Row(c).Gap(4).AlignItems(ui.Center).Shrink(0).Children(func() {
 								if adds > 0 {
-									okCol := ternSuccess(p)
+									okCol := figSuccess(p)
 									ui.Box(c).Padding(1.5, 5).Radius(5).Background(okCol.Alpha(0.11)).Children(func() {
 										ui.Text(c, "+"+strconv.Itoa(adds)).Font(theme.FontMono).FontSize(10.5).FontWeight(600).
 											TextColor(okCol).FontFeatures("tnum").Unselectable()
 									})
 								}
 								if dels > 0 {
-									badCol := ternDanger(p)
+									badCol := figDanger(p)
 									ui.Box(c).Padding(1.5, 5).Radius(5).Background(badCol.Alpha(0.11)).Children(func() {
 										ui.Text(c, "\u2212"+strconv.Itoa(dels)).Font(theme.FontMono).FontSize(10.5).FontWeight(600).
 											TextColor(badCol).FontFeatures("tnum").Unselectable()
@@ -436,12 +436,12 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 							if !unified {
 								active = 1
 							}
-							if clicked := ternSegmented(c, p, []string{"Unified", "Split"}, active); clicked >= 0 && clicked != active {
+							if clicked := segmented(c, p, []string{"Unified", "Split"}, active); clicked >= 0 && clicked != active {
 								st.unified[idx] = clicked == 0
 								c.Invalidate()
 							}
 						}
-						if ternCopyButton(c, p, ternCopied(c, &ternFigureState{copiedAt: st.copiedAt})) {
+						if copyButton(c, p, figCopied(c, &figureState{copiedAt: st.copiedAt})) {
 							c.WriteClipboard(strings.TrimSuffix(b.Code(), "\n"))
 							st.copiedAt = c.Now()
 							c.After(2 * time.Second)
@@ -451,9 +451,9 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 					body.Children(func() {
 						for _, hunk := range file.hunks {
 							if unified {
-								ternDiffUnified(c, p, file, hunk)
+								diffUnified(c, p, file, hunk)
 							} else {
-								ternDiffSplit(c, p, file, hunk)
+								diffSplit(c, p, file, hunk)
 							}
 						}
 					})
@@ -463,7 +463,7 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 	}
 }
 
-func ternDiffRow(c *ui.Context, p *theme.Palette, bg ui.Color, oldNo, newNo int, oldOK, newOK bool, digits int, sign byte, text string, hlStart, hlEnd int, tone ui.Color) ui.Element {
+func diffRow(c *ui.Context, p *theme.Palette, bg ui.Color, oldNo, newNo int, oldOK, newOK bool, digits int, sign byte, text string, hlStart, hlEnd int, tone ui.Color) ui.Element {
 	row := ui.Row(c).AlignItems(ui.Start).AlignSelf(ui.Stretch).MinWidth(0).Padding(2.5, 10)
 	if bg.A > 0 {
 		row.Background(bg)
@@ -493,13 +493,13 @@ func ternDiffRow(c *ui.Context, p *theme.Palette, bg ui.Color, oldNo, newNo int,
 			signCol.TextColor(p.MutedForeground.Alpha(0.42))
 		}
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.RichText(c, ternDiffSpans(text, hlStart, hlEnd, tone, p)...).LineHeight(1.55).Wrap()
+			ui.RichText(c, diffSpans(text, hlStart, hlEnd, tone, p)...).LineHeight(1.55).Wrap()
 		})
 	})
 	return row
 }
 
-func ternDiffUnified(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk ternDiffHunk) {
+func diffUnified(c *ui.Context, p *theme.Palette, file diffFile, hunk diffHunk) {
 	if hunk.header != "" || !hunk.oldKnown {
 		head := hunk.header
 		if head == "" {
@@ -511,7 +511,7 @@ func ternDiffUnified(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk te
 		})
 	}
 	for _, line := range hunk.lines {
-		bg := ternDiffLineTint(line.kind)
+		bg := diffLineTint(line.kind)
 		sign := byte(' ')
 		if line.kind == '+' {
 			sign = '+'
@@ -520,11 +520,11 @@ func ternDiffUnified(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk te
 		} else if line.kind == '\\' {
 			bg = p.Muted.Alpha(0.35)
 		}
-		ternDiffRow(c, p, bg, line.oldNo, line.newNo, line.oldOK, line.newOK, file.digits, sign, line.text, line.hlStart, line.hlEnd, ternDiffTone(p, line.kind))
+		diffRow(c, p, bg, line.oldNo, line.newNo, line.oldOK, line.newOK, file.digits, sign, line.text, line.hlStart, line.hlEnd, diffTone(p, line.kind))
 	}
 }
 
-func ternDiffCell(c *ui.Context, p *theme.Palette, file ternDiffFile, line *ternDiffLine, class, side byte) ui.Element {
+func diffCell(c *ui.Context, p *theme.Palette, file diffFile, line *diffLine, class, side byte) ui.Element {
 	col := ui.Column(c).Grow(1).Basis(0).Shrink(1).MinWidth(0)
 	if side == 'n' {
 		col.BorderWidth(0, 0, 0, 1).BorderColor(p.CodeBlockEdge.Alpha(0.75))
@@ -533,7 +533,7 @@ func ternDiffCell(c *ui.Context, p *theme.Palette, file ternDiffFile, line *tern
 		col.Background(p.Muted.Alpha(0.20)).Height(23)
 		return col
 	}
-	bg := ternDiffLineTint(class)
+	bg := diffLineTint(class)
 	sign := byte(' ')
 	if class == '+' {
 		sign = '+'
@@ -567,16 +567,16 @@ func ternDiffCell(c *ui.Context, p *theme.Palette, file ternDiffFile, line *tern
 					BorderWidth(0, 1, 0, 0).BorderColor(p.CodeBlockEdge.Alpha(0.7)).Shrink(0).Unselectable()
 			}
 			ui.Text(c, string(sign)).Font(theme.FontMono).FontSize(12).LineHeight(1.55).
-				TextColor(ternDiffTone(p, class)).Width(14).Shrink(0).Unselectable()
+				TextColor(diffTone(p, class)).Width(14).Shrink(0).Unselectable()
 			ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.RichText(c, ternDiffSpans(line.text, line.hlStart, line.hlEnd, ternDiffTone(p, class), p)...).LineHeight(1.55).Wrap()
+				ui.RichText(c, diffSpans(line.text, line.hlStart, line.hlEnd, diffTone(p, class), p)...).LineHeight(1.55).Wrap()
 			})
 		})
 	})
 	return col
 }
 
-func ternDiffSplit(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk ternDiffHunk) {
+func diffSplit(c *ui.Context, p *theme.Palette, file diffFile, hunk diffHunk) {
 	if hunk.header != "" || !hunk.oldKnown {
 		head := hunk.header
 		if head == "" {
@@ -592,18 +592,18 @@ func ternDiffSplit(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk tern
 		if l.kind == ' ' {
 			row := ui.Row(c).AlignSelf(ui.Stretch).MinWidth(0)
 			row.Children(func() {
-				ternDiffCell(c, p, file, &l, ' ', 'o')
-				ternDiffCell(c, p, file, &l, ' ', 'n')
+				diffCell(c, p, file, &l, ' ', 'o')
+				diffCell(c, p, file, &l, ' ', 'n')
 			})
 			i++
 			continue
 		}
 		if l.kind == '\\' {
-			ternDiffRow(c, p, p.Muted.Alpha(0.45), 0, 0, false, false, 0, ' ', l.text, -1, -1, p.MutedForeground)
+			diffRow(c, p, p.Muted.Alpha(0.45), 0, 0, false, false, 0, ' ', l.text, -1, -1, p.MutedForeground)
 			i++
 			continue
 		}
-		var dels, adds []ternDiffLine
+		var dels, adds []diffLine
 		for i < len(hunk.lines) && hunk.lines[i].kind == '-' {
 			dels = append(dels, hunk.lines[i])
 			i++
@@ -617,14 +617,14 @@ func ternDiffSplit(c *ui.Context, p *theme.Palette, file ternDiffFile, hunk tern
 			row := ui.Row(c).AlignSelf(ui.Stretch).MinWidth(0)
 			row.Children(func() {
 				if k < len(dels) {
-					ternDiffCell(c, p, file, &dels[k], '-', 'o')
+					diffCell(c, p, file, &dels[k], '-', 'o')
 				} else {
-					ternDiffCell(c, p, file, nil, 0, 0)
+					diffCell(c, p, file, nil, 0, 0)
 				}
 				if k < len(adds) {
-					ternDiffCell(c, p, file, &adds[k], '+', 'n')
+					diffCell(c, p, file, &adds[k], '+', 'n')
 				} else {
-					ternDiffCell(c, p, file, nil, 0, 0)
+					diffCell(c, p, file, nil, 0, 0)
 				}
 			})
 		}

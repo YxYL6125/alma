@@ -210,15 +210,15 @@ func TestDirectiveStatsDeltaMathAndRender(t *testing.T) {
 			}
 			from = strings.SplitN(from, sep, 2)[0]
 		}
-		got, ok := ternStatDelta(from, tc.to)
+		got, ok := statDelta(from, tc.to)
 		if ok != tc.ok || got != tc.want {
 			t.Errorf("delta(%q, %q) = %d, %v; want %d, %v", tc.from, tc.to, got, ok, tc.want, tc.ok)
 		}
 	}
-	if got := ternDeltaText(-95); got != "−95%" {
+	if got := deltaText(-95); got != "−95%" {
 		t.Fatalf("negative delta = %q", got)
 	}
-	if got := ternDeltaText(12); got != "+12%" {
+	if got := deltaText(12); got != "+12%" {
 		t.Fatalf("positive delta = %q", got)
 	}
 

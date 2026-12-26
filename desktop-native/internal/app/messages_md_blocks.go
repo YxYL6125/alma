@@ -48,7 +48,7 @@ var (
 	// msgMdBlocks mirrors the LRU for callers that iterate every block
 	// (e2e shots); mdBlockState keeps both in step.
 	msgMdBlocks    = map[string]*msgMdBlock{}
-	msgMdBlocksLRU = newTernLRU[string, *msgMdBlock](msgMdBlocksMax, func(k string, s *msgMdBlock) {
+	msgMdBlocksLRU = newSourceLRU[string, *msgMdBlock](msgMdBlocksMax, func(k string, s *msgMdBlock) {
 		delete(msgMdBlocks, k)
 		delete(azIgs, s)
 		delete(msSvgStates, s)
@@ -129,8 +129,8 @@ type igParseEntry struct {
 
 var igParseCache = struct {
 	mu sync.Mutex
-	c  *ternLRU[string, igParseEntry]
-}{c: newTernLRU[string, igParseEntry](256, nil)}
+	c  *sourceLRU[string, igParseEntry]
+}{c: newSourceLRU[string, igParseEntry](256, nil)}
 
 // igParseLast is the last parsed source, read without locking so a
 // block's unchanged frame compares one string and returns.

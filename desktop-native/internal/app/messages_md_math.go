@@ -1100,8 +1100,8 @@ type mathGlyphKey struct {
 // and each call goes out to the platform shaper.
 var mathGlyphCache = struct {
 	mu sync.Mutex
-	c  *ternLRU[mathGlyphKey, mBox]
-}{c: newTernLRU[mathGlyphKey, mBox](1024, nil)}
+	c  *sourceLRU[mathGlyphKey, mBox]
+}{c: newSourceLRU[mathGlyphKey, mBox](1024, nil)}
 
 // glyphBox is character r of KaTeX font font at style st.
 func (l *mLayout) glyphBox(r rune, font string, em float32, class string) *mBox {
@@ -2091,7 +2091,7 @@ const mathCacheMax = 1024
 
 var (
 	mathCacheMu sync.Mutex
-	mathCache   = newTernLRU[mathKey, mathRender](mathCacheMax, nil)
+	mathCache   = newSourceLRU[mathKey, mathRender](mathCacheMax, nil)
 )
 
 type mathKey struct {

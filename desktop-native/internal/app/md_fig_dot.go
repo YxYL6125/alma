@@ -15,40 +15,40 @@ import (
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
-type ternDotNode struct {
+type dotNode struct {
 	id, label, shape string
 }
 
-type ternDotEdge struct {
+type dotEdge struct {
 	from, to, label string
 	directed        bool
 }
 
-type ternDotCluster struct {
+type dotCluster struct {
 	name  string
 	nodes []string
 }
 
-type ternDotGraph struct {
+type dotGraph struct {
 	directed bool
 	rankdir  string
-	nodes    map[string]*ternDotNode
+	nodes    map[string]*dotNode
 	order    []string
-	edges    []ternDotEdge
-	clusters []ternDotCluster
+	edges    []dotEdge
+	clusters []dotCluster
 }
 
-type ternDotTok struct {
+type dotTok struct {
 	kind byte // w word, q quoted, h html, p punctuation/arrow, e eof
 	text string
 }
 
-type ternDotLexer struct {
+type dotLexer struct {
 	src string
 	at  int
 }
 
-func (l *ternDotLexer) skip() error {
+func (l *dotLexer) skip() error {
 	for l.at < len(l.src) {
 		if unicode.IsSpace(rune(l.src[l.at])) {
 			l.at++
@@ -80,12 +80,12 @@ func (l *ternDotLexer) skip() error {
 	return nil
 }
 
-func (l *ternDotLexer) next() (ternDotTok, error) {
+func (l *dotLexer) next() (dotTok, error) {
 	if err := l.skip(); err != nil {
-		return ternDotTok{}, err
+		return dotTok{}, err
 	}
 	if l.at >= len(l.src) {
-		return ternDotTok{kind: 'e'}, nil
+		return dotTok{kind: 'e'}, nil
 	}
 	c := l.src[l.at]
 	if c == '"' {
@@ -110,11 +110,11 @@ func (l *ternDotLexer) next() (ternDotTok, error) {
 				continue
 			}
 			if ch == '"' {
-				return ternDotTok{kind: 'q', text: b.String()}, nil
+				return dotTok{kind: 'q', text: b.String()}, nil
 			}
 			b.WriteByte(ch)
 		}
-		return ternDotTok{}, fmt.Errorf("unterminated string")
+		return dotTok{}, fmt.Errorf("unterminated string")
 	}
 	if c == '<' {
 		depth := 0
@@ -126,21 +126,21 @@ func (l *ternDotLexer) next() (ternDotTok, error) {
 				depth--
 				if depth == 0 {
 					l.at++
-					return ternDotTok{kind: 'h', text: ternDotHTMLText(l.src[start:l.at])}, nil
+					return dotTok{kind: 'h', text: dotHTMLText(l.src[start:l.at])}, nil
 				}
 			}
 			l.at++
 		}
-		return ternDotTok{}, fmt.Errorf("unterminated HTML label")
+		return dotTok{}, fmt.Errorf("unterminated HTML label")
 	}
 	if strings.HasPrefix(l.src[l.at:], "->") || strings.HasPrefix(l.src[l.at:], "--") {
 		t := l.src[l.at : l.at+2]
 		l.at += 2
-		return ternDotTok{kind: 'p', text: t}, nil
+		return dotTok{kind: 'p', text: t}, nil
 	}
 	if strings.IndexByte("{}[]=;,:", c) >= 0 {
 		l.at++
-		return ternDotTok{kind: 'p', text: string(c)}, nil
+		return dotTok{kind: 'p', text: string(c)}, nil
 	}
 	start := l.at
 	for l.at < len(l.src) {
@@ -153,12 +153,12 @@ func (l *ternDotLexer) next() (ternDotTok, error) {
 	}
 	if l.at == start {
 		l.at++
-		return ternDotTok{}, fmt.Errorf("unexpected character")
+		return dotTok{}, fmt.Errorf("unexpected character")
 	}
-	return ternDotTok{kind: 'w', text: l.src[start:l.at]}, nil
+	return dotTok{kind: 'w', text: l.src[start:l.at]}, nil
 }
 
-func ternDotHTMLText(s string) string {
+func dotHTMLText(s string) string {
 	s = strings.TrimPrefix(s, "<")
 	s = strings.TrimSuffix(s, ">")
 	s = strings.NewReplacer("<br/>", "\n", "<br />", "\n", "<br>", "\n", "</p>", "\n").Replace(s)
@@ -179,39 +179,39 @@ func ternDotHTMLText(s string) string {
 	return strings.TrimSpace(b.String())
 }
 
-type ternDotParser struct {
-	l            *ternDotLexer
-	tok          ternDotTok
+type dotParser struct {
+	l            *dotLexer
+	tok          dotTok
 	have         bool
-	g            *ternDotGraph
+	g            *dotGraph
 	defaultNode  map[string]string
 	defaultEdge  map[string]string
 	graphAttrs   map[string]string
 	clusterStack []int
 }
 
-func (p *ternDotParser) peek() (ternDotTok, error) {
+func (p *dotParser) peek() (dotTok, error) {
 	if !p.have {
 		t, err := p.l.next()
 		if err != nil {
-			return ternDotTok{}, err
+			return dotTok{}, err
 		}
 		p.tok, p.have = t, true
 	}
 	return p.tok, nil
 }
 
-func (p *ternDotParser) take() (ternDotTok, error) {
+func (p *dotParser) take() (dotTok, error) {
 	t, err := p.peek()
 	p.have = false
 	return t, err
 }
 
-func (p *ternDotParser) isPunct(s string) bool {
+func (p *dotParser) isPunct(s string) bool {
 	return p.have && p.tok.kind == 'p' && p.tok.text == s
 }
 
-func (p *ternDotParser) expectPunct(s string) error {
+func (p *dotParser) expectPunct(s string) error {
 	t, err := p.take()
 	if err != nil {
 		return err
@@ -222,13 +222,13 @@ func (p *ternDotParser) expectPunct(s string) error {
 	return nil
 }
 
-func ternDotToMermaid(source string) (string, bool) {
+func dotToMermaid(source string) (string, bool) {
 	if len(source) > 2*1024*1024 || strings.TrimSpace(source) == "" {
 		return "", false
 	}
-	l := &ternDotLexer{src: source}
-	p := &ternDotParser{
-		l: l, g: &ternDotGraph{nodes: map[string]*ternDotNode{}},
+	l := &dotLexer{src: source}
+	p := &dotParser{
+		l: l, g: &dotGraph{nodes: map[string]*dotNode{}},
 		defaultNode: map[string]string{}, defaultEdge: map[string]string{}, graphAttrs: map[string]string{},
 	}
 	t, err := p.take()
@@ -269,10 +269,10 @@ func ternDotToMermaid(source string) (string, bool) {
 	default:
 		p.g.rankdir = "TD"
 	}
-	return ternDotEmitMermaid(p.g), true
+	return dotEmitMermaid(p.g), true
 }
 
-func (p *ternDotParser) parseBlock(depth int) bool {
+func (p *dotParser) parseBlock(depth int) bool {
 	if depth > 64 {
 		return false
 	}
@@ -311,7 +311,7 @@ func (p *ternDotParser) parseBlock(depth int) bool {
 			if name == "" {
 				name = fmt.Sprintf("subgraph%d", len(p.g.clusters)+1)
 			}
-			p.g.clusters = append(p.g.clusters, ternDotCluster{name: name})
+			p.g.clusters = append(p.g.clusters, dotCluster{name: name})
 			p.clusterStack = append(p.clusterStack, len(p.g.clusters)-1)
 			if !p.parseBlock(depth + 1) {
 				return false
@@ -370,7 +370,7 @@ func (p *ternDotParser) parseBlock(depth int) bool {
 	}
 }
 
-func (p *ternDotParser) parseAttrs() map[string]string {
+func (p *dotParser) parseAttrs() map[string]string {
 	out := map[string]string{}
 	if !p.isPunct("[") {
 		return out
@@ -404,10 +404,10 @@ func (p *ternDotParser) parseAttrs() map[string]string {
 	}
 }
 
-func (p *ternDotParser) node(id string, attrs map[string]string) *ternDotNode {
+func (p *dotParser) node(id string, attrs map[string]string) *dotNode {
 	n := p.g.nodes[id]
 	if n == nil {
-		n = &ternDotNode{id: id, label: id, shape: p.defaultNode["shape"]}
+		n = &dotNode{id: id, label: id, shape: p.defaultNode["shape"]}
 		if l := p.defaultNode["label"]; l != "" {
 			n.label = l
 		}
@@ -433,7 +433,7 @@ func (p *ternDotParser) node(id string, attrs map[string]string) *ternDotNode {
 	return n
 }
 
-func (p *ternDotParser) parseNodeOrEdge() bool {
+func (p *dotParser) parseNodeOrEdge() bool {
 	t, err := p.take()
 	if err != nil || t.kind == 'p' {
 		return false
@@ -485,7 +485,7 @@ func (p *ternDotParser) parseNodeOrEdge() bool {
 		}
 		lastExplicit = explicit
 		p.node(to, nil)
-		p.g.edges = append(p.g.edges, ternDotEdge{from: cur, to: to, label: eattrs["label"], directed: directed})
+		p.g.edges = append(p.g.edges, dotEdge{from: cur, to: to, label: eattrs["label"], directed: directed})
 		cur = to
 		if len(p.g.edges) > 16384 {
 			return false
@@ -500,7 +500,7 @@ func (p *ternDotParser) parseNodeOrEdge() bool {
 	return true
 }
 
-func ternDotEmitMermaid(g *ternDotGraph) string {
+func dotEmitMermaid(g *dotGraph) string {
 	ids := map[string]string{}
 	for i, id := range g.order {
 		ids[id] = fmt.Sprintf("n%d", i)
@@ -563,44 +563,44 @@ func ternDotEmitMermaid(g *ternDotGraph) string {
 	return b.String()
 }
 
-func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
+func (a *App) dotBlock(p *theme.Palette, fallback func(c *ui.Context, b *markdown.CodeBlockView)) func(c *ui.Context, b *markdown.CodeBlockView) {
 	return func(c *ui.Context, b *markdown.CodeBlockView) {
-		mer, ok := ternDotMermaidCached(b.Code())
+		mer, ok := dotMermaidCached(b.Code())
 		if !ok {
-			ternFallbackCode(c, b, fallback)
+			fallbackCode(c, b, fallback)
 			return
 		}
 		d, ok := merParseCached(mer, merPalette(p))
 		if !ok {
-			ternFallbackCode(c, b, fallback)
+			fallbackCode(c, b, fallback)
 			return
 		}
-		box := ternFigureFrame(c, p)
-		st := ui.Local(box, "tern-dot", func() ternFigureState {
-			return *newTernFigureState()
+		box := figureFrame(c, p)
+		st := ui.Local(box, "figure-dot", func() figureState {
+			return *newFigureState()
 		})
 		box.Children(func() {
-			head := ternFigureHeaderTagged(c, p, "Graphviz", "DOT")
+			head := figureHeaderTagged(c, p, "Graphviz", "DOT")
 			head.Children(func() {
 				active := 0
 				if st.source {
 					active = 1
 				}
-				if clicked := ternSegmented(c, p, []string{"Preview", "Source"}, active); clicked >= 0 && clicked != active {
+				if clicked := segmented(c, p, []string{"Preview", "Source"}, active); clicked >= 0 && clicked != active {
 					st.source = clicked == 1
 					c.Invalidate()
 				}
-				if ternCopyButton(c, p, ternCopied(c, st)) {
-					ternCopyAction(c, b, st)
+				if copyButton(c, p, figCopied(c, st)) {
+					copyAction(c, b, st)
 				}
 			})
 			if st.source {
-				ternSourceBody(c, b)
+				sourceBody(c, b)
 				return
 			}
 			stage := ui.Box(c).AlignSelf(ui.Stretch).MinWidth(0).Height(300).Clip()
 			stage.Children(func() {
-				canvas := ternFigureCanvas(c, p, "Graphviz diagram", 300)
+				canvas := figureCanvas(c, p, "Graphviz diagram", 300)
 				azZoomInput(canvas, &st.zoom, 0.25, 4, 0.25, true)
 				if dx, dy, ok := canvas.Dragged(); ok {
 					st.panX += dx
@@ -619,18 +619,8 @@ func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *mar
 						d.draw(pt, r.X+r.W/2-d.w/2, r.Y+r.H/2-d.h/2)
 					})
 				})
-				ternFloatingHUD(c, p).Children(func() {
-					if ternHeaderButton(c, p, ternIcZoomOut, "Zoom out", false, st.zoom <= 0.25) {
-						st.zoom = max(float32(0.25), st.zoom-0.25)
-					}
-					ui.Text(c, fmt.Sprintf("%d%%", int(st.zoom*100+0.5))).Font(theme.FontMono).FontSize(10.5).
-						TextColor(p.MutedForeground).FontFeatures("tnum").Padding(0, 4).Unselectable()
-					if ternHeaderButton(c, p, ternIcZoomIn, "Zoom in", false, st.zoom >= 4) {
-						st.zoom = min(float32(4), st.zoom+0.25)
-					}
-					if ternHeaderButton(c, p, ternIcReset, "Reset", false, st.zoom == 1 && st.panX == 0 && st.panY == 0) {
-						st.zoom, st.panX, st.panY = 1, 0, 0
-					}
+				zoomHUD(c, p, &st.zoom, 0.25, 4, 0.25, st.zoom == 1 && st.panX == 0 && st.panY == 0, func() {
+					st.panX, st.panY = 0, 0
 				})
 			})
 		})

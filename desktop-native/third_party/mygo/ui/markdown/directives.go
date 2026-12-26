@@ -400,7 +400,7 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 			}
 		}
 		value = strings.TrimSpace(value)
-		delta, hasDelta = ternStatDelta(from, value)
+		delta, hasDelta = statDelta(from, value)
 	}
 	// NumberFlow-inspired Bento KPI card: quiet label on top with a semantic
 	// directional delta capsule, breathing standalone hero figure, and a calm
@@ -434,7 +434,7 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 							Background(deltaTone.Alpha(0.13)).Border(1, deltaTone.Alpha(0.24)).Shrink(0)
 						pill.Children(func() {
 							ui.Text(c, arrow).FontSize(th.em(0.74)).FontWeight(600).TextColor(deltaTone).Unselectable()
-							el := ui.Text(c, ternDeltaText(delta)).FontSize(th.em(0.76)).FontWeight(600).
+							el := ui.Text(c, deltaText(delta)).FontSize(th.em(0.76)).FontWeight(600).
 								TextColor(deltaTone).FontFeatures("tnum")
 							st.note(el.ID(), firstID, -1)
 						})
@@ -452,8 +452,8 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 						el := ui.Text(c, from).FontSize(th.em(0.76)).TextColor(th.Muted).FontFeatures("tnum")
 						st.note(el.ID(), firstID, -1)
 					})
-					if fv, _, ok1 := ternLeadingNumber(from); ok1 {
-						if tv, _, ok2 := ternLeadingNumber(value); ok2 {
+					if fv, _, ok1 := statLeadingNumber(from); ok1 {
+						if tv, _, ok2 := statLeadingNumber(value); ok2 {
 							hi := max(math.Abs(fv), math.Abs(tv))
 							if hi > 0 {
 								ratio := float32(math.Abs(tv) / hi)
@@ -481,7 +481,7 @@ func (st *viewState) directiveStatTile(c *ui.Context, item int, base spanStyle) 
 	})
 }
 
-func ternLeadingNumber(s string) (float64, string, bool) {
+func statLeadingNumber(s string) (float64, string, bool) {
 	i := 0
 	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
 		i++
@@ -513,12 +513,12 @@ func ternLeadingNumber(s string) (float64, string, bool) {
 	return v, s[i:], true
 }
 
-func ternStatDelta(before, after string) (int64, bool) {
-	from, unit, ok := ternLeadingNumber(strings.TrimSpace(before))
+func statDelta(before, after string) (int64, bool) {
+	from, unit, ok := statLeadingNumber(strings.TrimSpace(before))
 	if !ok {
 		return 0, false
 	}
-	to, toUnit, ok := ternLeadingNumber(strings.TrimSpace(after))
+	to, toUnit, ok := statLeadingNumber(strings.TrimSpace(after))
 	if !ok || strings.TrimSpace(unit) != strings.TrimSpace(toUnit) || from == 0 {
 		return 0, false
 	}
@@ -533,7 +533,7 @@ func ternStatDelta(before, after string) (int64, bool) {
 	return int64(pct), true
 }
 
-func ternDeltaText(pct int64) string {
+func deltaText(pct int64) string {
 	if pct < 0 {
 		return "\u2212" + strconv.FormatUint(uint64(-(pct+1))+1, 10) + "%"
 	}

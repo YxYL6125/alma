@@ -106,8 +106,8 @@ type merCacheVal struct {
 
 var merNativeCache = struct {
 	mu sync.Mutex
-	c  *ternLRU[merCacheKey, merCacheVal]
-}{c: newTernLRU[merCacheKey, merCacheVal](128, nil)}
+	c  *sourceLRU[merCacheKey, merCacheVal]
+}{c: newSourceLRU[merCacheKey, merCacheVal](128, nil)}
 
 // merParseCached is merParse behind a bounded cache: repeated frames of
 // the same diagram (and its palette) do no layout work at all.

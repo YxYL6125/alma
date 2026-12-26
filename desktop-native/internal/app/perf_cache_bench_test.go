@@ -8,9 +8,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
+
+	"github.com/yetone/alma/desktop-native/internal/mdchart"
+	"github.com/yetone/alma/desktop-native/internal/mdmesh"
+	"github.com/yetone/alma/desktop-native/internal/mdtikz"
 )
 
-func ternBenchMermaidFlowchart() string {
+func benchMermaidFlowchart() string {
 	var sb strings.Builder
 	sb.WriteString("flowchart TD\n")
 	for i := 0; i < 24; i++ {
@@ -19,7 +23,7 @@ func ternBenchMermaidFlowchart() string {
 	return sb.String()
 }
 
-func ternBenchDiffPair() (string, string) {
+func benchDiffPair() (string, string) {
 	var oldB, newB strings.Builder
 	for i := 0; i < 1200; i++ {
 		if i == 300 || i == 750 || i == 1100 {
@@ -33,9 +37,9 @@ func ternBenchDiffPair() (string, string) {
 	return oldB.String(), newB.String()
 }
 
-// TestTernPerfGateControl verifies our benchmark gate fails on planted broken output.
-func TestTernPerfGateControl(t *testing.T) {
-	oldS, newS := ternBenchDiffPair()
+// TestPerfGateControl verifies our benchmark gate fails on planted broken output.
+func TestPerfGateControl(t *testing.T) {
+	oldS, newS := benchDiffPair()
 	lines := msgLineDiff(oldS, newS)
 	if os.Getenv("TERN_GATE_PLANT_FAIL") == "1" {
 		lines = nil
@@ -58,7 +62,7 @@ func TestTernPerfGateControl(t *testing.T) {
 // (what a user waits on when a fresh Mermaid diagram finishes streaming).
 func BenchmarkTernTarget_MermaidClosedCold(b *testing.B) {
 	a := New()
-	base := ternBenchMermaidFlowchart()
+	base := benchMermaidFlowchart()
 	col := merPalette(paletteDark)
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -75,7 +79,7 @@ func BenchmarkTernTarget_MermaidClosedCold(b *testing.B) {
 
 // BenchmarkTernTarget_LineDiff1200 measures line diffing on a 1,200-line file with 3 edits.
 func BenchmarkTernTarget_LineDiff1200(b *testing.B) {
-	oldS, newS := ternBenchDiffPair()
+	oldS, newS := benchDiffPair()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
@@ -117,7 +121,7 @@ func BenchmarkTernTarget_MathWarmHit(b *testing.B) {
 	}
 }
 
-func ternBenchInfographic() string {
+func benchInfographic() string {
 	var sb strings.Builder
 	sb.WriteString("infographic chart-column-simple\ndata\n  title Quarterly Metrics\n  desc Revenue and growth across regions\n  items\n")
 	for i := range 40 {
@@ -129,7 +133,7 @@ func ternBenchInfographic() string {
 // BenchmarkTernTarget_InfographicPerFrameCached measures a cached
 // per-frame infographic parse (compare BenchmarkBaseline_D3_IgParse_PerFrame).
 func BenchmarkTernTarget_InfographicPerFrameCached(b *testing.B) {
-	src := ternBenchInfographic()
+	src := benchInfographic()
 	if doc, perr := igParseCached(src); perr != "" || len(doc.items) == 0 {
 		b.Fatalf("igParseCached failed: %s", perr)
 	}
@@ -158,7 +162,7 @@ func BenchmarkTernTarget_MarkdownStream120Hz(b *testing.B) {
 	}
 	sb.WriteString("$$\n\\frac{\\sum_{k=1}^{n} x_k^2}{\\sqrt{1+\\alpha}}\n$$\n\n")
 	sb.WriteString("```go\n" + strings.Repeat("func compute(x int) int { return x * 2 }\n", 20) + "```\n\n")
-	sb.WriteString("```mermaid\n" + ternBenchMermaidFlowchart() + "```\n")
+	sb.WriteString("```mermaid\n" + benchMermaidFlowchart() + "```\n")
 	src := sb.String()
 	tt := ui.NewTester(func(c *ui.Context) {
 		markdown.View(c, src, &s.prose)
@@ -171,7 +175,7 @@ func BenchmarkTernTarget_MarkdownStream120Hz(b *testing.B) {
 	}
 }
 
-func ternBenchFenceSources() map[string]string {
+func benchFenceSources() map[string]string {
 	return map[string]string{
 		"chart": `{"kind":"bars","title":"Bars","labels":["A","B","C"],"series":[{"label":"api","values":[10,20,15]},{"label":"web","values":[7,12,9]}]}`,
 		"dot":   "digraph G {\n  a [label=\"API\"];\n  b [label=\"DB\"];\n  a -> b [label=\"uses\"];\n}",
@@ -185,15 +189,15 @@ func ternBenchFenceSources() map[string]string {
 // the parse caches: the work an unchanged visible Tern block does each frame.
 // The -uncached pairs show what those frames did before the caches.
 func BenchmarkTernMdFenceParseCached(b *testing.B) {
-	src := ternBenchFenceSources()
+	src := benchFenceSources()
 	checks := map[string]func(uncached bool){
 		"chart": func(u bool) {
-			var spec *ternChartSpec
+			var spec *mdchart.Spec
 			var ok bool
 			if u {
-				spec, ok = ternParseChart(src["chart"])
+				spec, ok = mdchart.Parse(src["chart"])
 			} else {
-				spec, ok = ternParseChartCached(src["chart"])
+				spec, ok = parseChartCached(src["chart"])
 			}
 			if !ok || spec == nil {
 				b.Fatal("chart parse failed")
@@ -203,9 +207,9 @@ func BenchmarkTernMdFenceParseCached(b *testing.B) {
 			var mer string
 			var ok bool
 			if u {
-				mer, ok = ternDotToMermaid(src["dot"])
+				mer, ok = dotToMermaid(src["dot"])
 			} else {
-				mer, ok = ternDotMermaidCached(src["dot"])
+				mer, ok = dotMermaidCached(src["dot"])
 			}
 			if !ok || mer == "" {
 				b.Fatal("dot transpile failed")
@@ -215,32 +219,32 @@ func BenchmarkTernMdFenceParseCached(b *testing.B) {
 			var svg string
 			var ok bool
 			if u {
-				svg, ok = ternTikzRender(src["tikz"])
+				svg, ok = mdtikz.Render(src["tikz"])
 			} else {
-				svg, ok = ternTikzRenderCached(src["tikz"])
+				svg, ok = tikzRenderCached(src["tikz"])
 			}
 			if !ok || svg == "" {
 				b.Fatal("tikz render failed")
 			}
 		},
 		"3d": func(u bool) {
-			var m *ternMesh
+			var m *mdmesh.Mesh
 			var ok bool
 			if u {
-				m, ok = ternParseMesh("obj", src["obj"])
+				m, ok = mdmesh.Parse("obj", src["obj"])
 			} else {
-				m, ok = ternParseMeshCached("obj", src["obj"])
+				m, ok = parseMeshCached("obj", src["obj"])
 			}
 			if !ok || m == nil {
 				b.Fatal("mesh parse failed")
 			}
 		},
 		"diff": func(u bool) {
-			var files []ternDiffFile
+			var files []diffFile
 			if u {
-				files = ternParseDiff("", src["diff"])
+				files = parseDiff("", src["diff"])
 			} else {
-				files = ternParseDiffCached("", src["diff"])
+				files = parseDiffCached("", src["diff"])
 			}
 			if len(files) == 0 {
 				b.Fatal("diff parse failed")
@@ -275,7 +279,7 @@ func BenchmarkTernMdFenceFrame(b *testing.B) {
 	defer a.Close()
 	p := paletteLight
 	s := a.msgMarkdown(p)
-	src := ternBenchFenceSources()
+	src := benchFenceSources()
 	md := "# Tern blocks\n\n```chart\n" + src["chart"] + "\n```\n\n```dot\n" + src["dot"] + "\n```\n\n```tikz\n" + src["tikz"] + "\n```\n\n```obj\n" + src["obj"] + "```\n\n```diff\n" + src["diff"] + "```\n"
 	tt := ui.NewTester(func(c *ui.Context) {
 		markdown.View(c, md, &s.prose)

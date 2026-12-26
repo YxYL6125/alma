@@ -11,12 +11,15 @@ import (
 	"github.com/egoist/mygo/ui/chart"
 	"github.com/egoist/mygo/ui/markdown"
 
+	"github.com/yetone/alma/desktop-native/internal/mdchart"
+	"github.com/yetone/alma/desktop-native/internal/mdmesh"
+	"github.com/yetone/alma/desktop-native/internal/mdtikz"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
-func ternChartPixelTest(t *testing.T, src string, w, h int) (*image.RGBA, *theme.Palette) {
+func chartPixelTest(t *testing.T, src string, w, h int) (*image.RGBA, *theme.Palette) {
 	t.Helper()
-	spec, ok := ternParseChart(src)
+	spec, ok := mdchart.Parse(src)
 	if !ok {
 		t.Fatalf("parse failed: %s", src)
 	}
@@ -26,13 +29,13 @@ func ternChartPixelTest(t *testing.T, src string, w, h int) (*image.RGBA, *theme
 	tt := ui.NewTester(func(c *ui.Context) {
 		pal = a.palette(c)
 		ui.Box(c).Fill().Draw(func(pt *ui.Painter, r ui.Rect) {
-			ternPaintChart(pt, r, pal, spec)
+			paintChart(pt, r, pal, spec)
 		})
 	}, w, h)
 	return tt.Image(), pal
 }
 
-func ternPixelNear(img *image.RGBA, x, y int, c ui.Color) bool {
+func pixelNear(img *image.RGBA, x, y int, c ui.Color) bool {
 	r, g, b, a := img.At(x, y).RGBA()
 	dr, dg, db := int(r>>8)-int(c.R), int(g>>8)-int(c.G), int(b>>8)-int(c.B)
 	if dr < 0 {
@@ -47,13 +50,13 @@ func ternPixelNear(img *image.RGBA, x, y int, c ui.Color) bool {
 	return dr <= 12 && dg <= 12 && db <= 12 && a>>8 >= 200
 }
 
-func TestTernMdChartBarGeometry(t *testing.T) {
+func TestMdFigChartBarGeometry(t *testing.T) {
 	plot := ui.Rect{X: 0, Y: 10, W: 200, H: 300}
-	r := ternBarRect(plot, 5, 20, 0, 1.0/3)
+	r := barRect(plot, 5, 20, 0, 1.0/3)
 	if math.Abs(float64(r.Y-(10+(1-1.0/3)*300))) > 0.01 || math.Abs(float64(r.H-100)) > 0.01 {
 		t.Fatalf("bar rect for 1 in 0..3 = %+v", r)
 	}
-	neg := ternBarRect(plot, 5, 20, 0.5, 0.25)
+	neg := barRect(plot, 5, 20, 0.5, 0.25)
 	if math.Abs(float64(neg.Y-(10+150))) > 0.01 || math.Abs(float64(neg.H-75)) > 0.01 {
 		t.Fatalf("negative bar rect = %+v", neg)
 	}
@@ -62,62 +65,62 @@ func TestTernMdChartBarGeometry(t *testing.T) {
 	// Plain bars: series [1,3] on an explicit 0..3 axis; bar 1 fills the
 	// lower third of the plot, bar 3 the whole plot.
 	src := `{"kind":"bars","labels":["A","B"],"series":[1,3],"min":0,"max":3}`
-	img, pal := ternChartPixelTest(t, src, 400, 300)
-	colors := ternSeriesColors(pal)
-	spec, _ := ternParseChart(src)
-	plot = ternChartPlotRect(canvas, spec, false)
+	img, pal := chartPixelTest(t, src, 400, 300)
+	colors := seriesColors(pal)
+	spec, _ := mdchart.Parse(src)
+	plot = chartPlotRect(canvas, spec, false)
 	band := chart.NewBand("A", "B").Padding(0.2, 0.1)
 	ax := int(plot.X + band.At(0)*plot.W)
 	bx := int(plot.X + band.At(1)*plot.W)
 	topA := int(plot.Y + (1-1.0/3)*plot.H)
-	if !ternPixelNear(img, ax, topA+10, colors[0]) || !ternPixelNear(img, ax, int(plot.Y+plot.H)-4, colors[0]) {
+	if !pixelNear(img, ax, topA+10, colors[0]) || !pixelNear(img, ax, int(plot.Y+plot.H)-4, colors[0]) {
 		t.Fatalf("bar 1 does not fill the lower third (top=%d)", topA)
 	}
-	if ternPixelNear(img, ax, topA-10, colors[0]) || ternPixelNear(img, ax, int(plot.Y)+20, colors[0]) {
+	if pixelNear(img, ax, topA-10, colors[0]) || pixelNear(img, ax, int(plot.Y)+20, colors[0]) {
 		t.Fatal("bar 1 drawn at the top of the plot")
 	}
-	if !ternPixelNear(img, bx, int(plot.Y)+20, colors[0]) || !ternPixelNear(img, bx, int(plot.Y+plot.H)-4, colors[0]) {
+	if !pixelNear(img, bx, int(plot.Y)+20, colors[0]) || !pixelNear(img, bx, int(plot.Y+plot.H)-4, colors[0]) {
 		t.Fatal("bar 3 does not fill the plot")
 	}
 
 	// Stacked: s1=1, s2=3 on 0..4; s1 sits on the baseline, s2 above it.
 	src = `{"kind":"bars","labels":["A"],"stacked":true,"min":0,"max":4,"series":[{"label":"s1","values":[1]},{"label":"s2","values":[3]}]}`
-	img, pal = ternChartPixelTest(t, src, 400, 300)
-	colors = ternSeriesColors(pal)
-	spec, _ = ternParseChart(src)
-	plot = ternChartPlotRect(canvas, spec, true)
+	img, pal = chartPixelTest(t, src, 400, 300)
+	colors = seriesColors(pal)
+	spec, _ = mdchart.Parse(src)
+	plot = chartPlotRect(canvas, spec, true)
 	cx := int(plot.X + chart.NewBand("A").Padding(0.2, 0.1).At(0)*plot.W)
-	if !ternPixelNear(img, cx, int(plot.Y+plot.H)-10, colors[0]) {
+	if !pixelNear(img, cx, int(plot.Y+plot.H)-10, colors[0]) {
 		t.Fatal("stacked bottom segment missing at baseline")
 	}
-	if ternPixelNear(img, cx, int(plot.Y+plot.H)-10, colors[1]) {
+	if pixelNear(img, cx, int(plot.Y+plot.H)-10, colors[1]) {
 		t.Fatal("stacked bottom segment holds the upper series color")
 	}
-	if !ternPixelNear(img, cx, int(plot.Y)+60, colors[1]) || ternPixelNear(img, cx, int(plot.Y)+60, colors[0]) {
+	if !pixelNear(img, cx, int(plot.Y)+60, colors[1]) || pixelNear(img, cx, int(plot.Y)+60, colors[0]) {
 		t.Fatal("stacked top segment missing or flipped")
 	}
 
 	// Spark: [1,3] on 0..3; first bar fills the bottom third only.
 	src = `{"kind":"spark","series":[1,3],"min":0,"max":3}`
-	img, pal = ternChartPixelTest(t, src, 400, 300)
-	colors = ternSeriesColors(pal)
+	img, pal = chartPixelTest(t, src, 400, 300)
+	colors = seriesColors(pal)
 	plot = ui.Rect{X: 8, Y: 8, W: 384, H: 284}
 	step := plot.W / 2
 	barW := step * 0.72
 	x0 := int(plot.X + (step-barW)/2 + barW/2)
 	x1 := x0 + int(step)
-	if !ternPixelNear(img, x0, int(plot.Y+(1-1.0/3)*plot.H)+10, colors[0]) || !ternPixelNear(img, x0, int(plot.Y+plot.H)-4, colors[0]) {
+	if !pixelNear(img, x0, int(plot.Y+(1-1.0/3)*plot.H)+10, colors[0]) || !pixelNear(img, x0, int(plot.Y+plot.H)-4, colors[0]) {
 		t.Fatal("spark bar 1 does not fill the lower third")
 	}
-	if ternPixelNear(img, x0, int(plot.Y)+20, colors[0]) {
+	if pixelNear(img, x0, int(plot.Y)+20, colors[0]) {
 		t.Fatal("spark bar 1 drawn at the top of the plot")
 	}
-	if !ternPixelNear(img, x1, int(plot.Y)+20, colors[0]) {
+	if !pixelNear(img, x1, int(plot.Y)+20, colors[0]) {
 		t.Fatal("spark bar 3 does not reach the top")
 	}
 }
 
-func ternTestView(t *testing.T, src string, o *markdown.Options, w, h int) *ui.Tester {
+func testView(t *testing.T, src string, o *markdown.Options, w, h int) *ui.Tester {
 	t.Helper()
 	return ui.NewTester(func(c *ui.Context) {
 		ui.Column(c).Fill().Padding(20).Selectable().Children(func() {
@@ -126,9 +129,9 @@ func ternTestView(t *testing.T, src string, o *markdown.Options, w, h int) *ui.T
 	}, w, h)
 }
 
-func TestTernMdDiffParseAndRender(t *testing.T) {
+func TestMdFigDiffParseAndRender(t *testing.T) {
 	diff := "diff --git a/a.go b/a.go\nindex 1..2\n--- a/a.go\n+++ b/a.go\n@@ -1,3 +1,3 @@\n context\n-old line\n+new line\n"
-	files := ternParseDiff("", diff)
+	files := parseDiff("", diff)
 	if len(files) != 1 || files[0].path != "a.go" {
 		t.Fatalf("files = %+v", files)
 	}
@@ -144,10 +147,10 @@ func TestTernMdDiffParseAndRender(t *testing.T) {
 	}
 
 	multi := "--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-a\n+b\n--- a/b.go\n+++ b/b.go\n@@ -2 +2 @@\n-c\n+d\n"
-	if fs := ternParseDiff("", multi); len(fs) != 2 || fs[0].path != "a.go" || fs[1].path != "b.go" {
+	if fs := parseDiff("", multi); len(fs) != 2 || fs[0].path != "a.go" || fs[1].path != "b.go" {
 		t.Fatalf("multi files = %+v", fs)
 	}
-	if fs := ternParseDiff("", "just text\nno hunks\n"); fs != nil {
+	if fs := parseDiff("", "just text\nno hunks\n"); fs != nil {
 		t.Fatalf("non-diff parsed: %+v", fs)
 	}
 
@@ -159,7 +162,7 @@ func TestTernMdDiffParseAndRender(t *testing.T) {
 		ui.Text(c, "ok")
 	}, 400, 100)
 	src := "```diff\n" + diff + "```\n"
-	tt := ternTestView(t, src, &ms.prose, 800, 500)
+	tt := testView(t, src, &ms.prose, 800, 500)
 	for _, want := range []string{"a.go", "Unified", "Split", "old line", "new line"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
@@ -171,13 +174,13 @@ func TestTernMdDiffParseAndRender(t *testing.T) {
 	if !tt.HasText("old line") || !tt.HasText("new line") {
 		t.Fatalf("split view missing text: %q", tt.Texts())
 	}
-	fallback := ternTestView(t, "```diff\nnot a diff\n```\n", &ms.prose, 600, 300)
+	fallback := testView(t, "```diff\nnot a diff\n```\n", &ms.prose, 600, 300)
 	if !fallback.HasText("not a diff") {
 		t.Fatalf("fallback missing source: %q", fallback.Texts())
 	}
 }
 
-func TestTernMdChartsAllKinds(t *testing.T) {
+func TestMdFigChartsAllKinds(t *testing.T) {
 	specs := map[string]string{
 		"bars":    `{"kind":"bars","title":"Bars","labels":["A","B"],"series":[1,3]}`,
 		"line":    `{"kind":"line","title":"Line","labels":["A","B","C"],"series":[1,4,2]}`,
@@ -196,7 +199,7 @@ func TestTernMdChartsAllKinds(t *testing.T) {
 	}, 400, 100)
 	for kind, src := range specs {
 		t.Run(kind, func(t *testing.T) {
-			spec, ok := ternParseChart(src)
+			spec, ok := mdchart.Parse(src)
 			if !ok {
 				t.Fatalf("parse failed: %s", src)
 			}
@@ -204,7 +207,7 @@ func TestTernMdChartsAllKinds(t *testing.T) {
 				t.Fatalf("kind = %q", spec.Kind)
 			}
 			md := "```chart\n" + src + "\n```\n"
-			tt := ternTestView(t, md, &ms.prose, 700, 500)
+			tt := testView(t, md, &ms.prose, 700, 500)
 			if !tt.HasText("Chart: " + spec.Kind) {
 				t.Fatalf("chart canvas missing: %q", tt.Texts())
 			}
@@ -220,7 +223,7 @@ series:
   - label: API
     values: [10, 20]
 `
-	spec, ok := ternParseChart(yaml)
+	spec, ok := mdchart.Parse(yaml)
 	if !ok || len(spec.Series) != 1 || spec.Series[0].Label != "API" || len(spec.Series[0].Values) != 2 {
 		t.Fatalf("YAML chart = %+v, %v", spec, ok)
 	}
@@ -231,26 +234,26 @@ series:
 		`{"kind":"sparkline","series":[0,2,1]}`,
 	}
 	for _, src := range extra {
-		if _, ok := ternParseChart(src); !ok {
+		if _, ok := mdchart.Parse(src); !ok {
 			t.Errorf("parse extra chart failed: %s", src)
 		}
-		tt := ternTestView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
+		tt := testView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
 		if !tt.HasText("Source") {
 			t.Errorf("extra chart did not render: %s", src)
 		}
 	}
-	bad := ternTestView(t, "```chart\n{not json\n```\n", &ms.prose, 500, 300)
+	bad := testView(t, "```chart\n{not json\n```\n", &ms.prose, 500, 300)
 	if !bad.HasText("{not json") {
 		t.Fatalf("invalid chart fallback = %q", bad.Texts())
 	}
 }
 
-func TestTernMdChartLogAxes(t *testing.T) {
-	spec, ok := ternParseChart(`{"kind":"line","title":"Log","labels":["a","b","c","d"],"series":[1,10,100,1000],"yLog":true}`)
+func TestMdFigChartLogAxes(t *testing.T) {
+	spec, ok := mdchart.Parse(`{"kind":"line","title":"Log","labels":["a","b","c","d"],"series":[1,10,100,1000],"yLog":true}`)
 	if !ok || !spec.YLog {
 		t.Fatalf("yLog chart parse = %+v, %v", spec, ok)
 	}
-	y, ok := ternChartAxisScale(spec, ternChartValues(spec), spec.Marks, true)
+	y, ok := chartAxisScale(spec, chartValues(spec), spec.Marks, true)
 	if !ok || !y.log {
 		t.Fatalf("yLog scale = %+v, %v", y, ok)
 	}
@@ -261,23 +264,23 @@ func TestTernMdChartLogAxes(t *testing.T) {
 		t.Fatalf("yLog ticks = %+v", ticks)
 	}
 
-	spec, ok = ternParseChart(`{"kind":"bars","labels":["a","b","c"],"series":[10,0,-1],"yLog":true,"min":1,"max":100}`)
+	spec, ok = mdchart.Parse(`{"kind":"bars","labels":["a","b","c"],"series":[10,0,-1],"yLog":true,"min":1,"max":100}`)
 	if !ok || !spec.YLog {
 		t.Fatalf("yLog bars parse = %+v, %v", spec, ok)
 	}
-	y, ok = ternChartAxisScale(spec, ternChartValues(spec), spec.Marks, true)
+	y, ok = chartAxisScale(spec, chartValues(spec), spec.Marks, true)
 	if !ok || !y.Valid(10) || y.Valid(0) || y.Valid(-1) || math.Abs(float64(y.At(10)-0.5)) > 0.02 {
 		t.Fatalf("yLog bars scale = %+v, ok=%v", y, ok)
 	}
 
-	spec, ok = ternParseChart(`{"kind":"scatter","xLog":true,"yLog":true,"points":[{"x":1,"y":1},{"x":10,"y":100},{"x":0,"y":5},{"x":5,"y":0}]}`)
+	spec, ok = mdchart.Parse(`{"kind":"scatter","xLog":true,"yLog":true,"points":[{"x":1,"y":1},{"x":10,"y":100},{"x":0,"y":5},{"x":5,"y":0}]}`)
 	if !ok || !spec.XLog || !spec.YLog {
 		t.Fatalf("log scatter parse = %+v, %v", spec, ok)
 	}
-	if pts := ternChartScatterPoints(spec); len(pts) != 2 {
+	if pts := mdchart.ScatterPoints(spec); len(pts) != 2 {
 		t.Fatalf("log scatter points = %+v", pts)
 	}
-	x, y, ok := ternChartScatterScales(spec)
+	x, y, ok := chartScatterScales(spec)
 	if !ok || !x.log || !y.log || math.Abs(float64(x.At(10)-1)) > 0.02 || math.Abs(float64(y.At(100)-1)) > 0.02 {
 		t.Fatalf("log scatter scales = %+v %+v ok=%v", x, y, ok)
 	}
@@ -287,7 +290,7 @@ func TestTernMdChartLogAxes(t *testing.T) {
 		`{"kind":"line","xLog":true,"series":[1,10]}`,
 		`{"kind":"donut","yLog":true,"series":[{"label":"a","value":1}]}`,
 	} {
-		if _, ok := ternParseChart(src); ok {
+		if _, ok := mdchart.Parse(src); ok {
 			t.Errorf("unsupported/invalid log chart parsed: %s", src)
 		}
 	}
@@ -299,17 +302,17 @@ func TestTernMdChartLogAxes(t *testing.T) {
 		ms = a.msgMarkdown(a.palette(c))
 		ui.Text(c, "ok")
 	}, 400, 100)
-	valid := ternTestView(t, "```chart\n"+`{"kind":"line","title":"Log","labels":["a","b"],"series":[1,10],"yLog":true}`+"\n```\n", &ms.prose, 700, 500)
+	valid := testView(t, "```chart\n"+`{"kind":"line","title":"Log","labels":["a","b"],"series":[1,10],"yLog":true}`+"\n```\n", &ms.prose, 700, 500)
 	if !valid.HasText("Chart: line") {
 		t.Fatalf("valid yLog chart fell back: %q", valid.Texts())
 	}
-	fallback := ternTestView(t, "```chart\n"+`{"kind":"line","yLog":true,"series":[0,-1]}`+"\n```\n", &ms.prose, 700, 500)
+	fallback := testView(t, "```chart\n"+`{"kind":"line","yLog":true,"series":[0,-1]}`+"\n```\n", &ms.prose, 700, 500)
 	if !fallback.HasText(`"yLog":true`) {
 		t.Fatalf("invalid yLog chart did not fall back to source: %q", fallback.Texts())
 	}
 }
 
-func TestTernMdDotGraphviz(t *testing.T) {
+func TestMdFigDotGraphviz(t *testing.T) {
 	dot := `digraph G {
   rankdir=LR;
   node [shape=box];
@@ -319,7 +322,7 @@ func TestTernMdDotGraphviz(t *testing.T) {
   }
   a -> b [label="uses"];
 }`
-	mer, ok := ternDotToMermaid(dot)
+	mer, ok := dotToMermaid(dot)
 	if !ok {
 		t.Fatal("DOT translation failed")
 	}
@@ -338,7 +341,7 @@ func TestTernMdDotGraphviz(t *testing.T) {
 		ms = a.msgMarkdown(a.palette(c))
 		ui.Text(c, "ok")
 	}, 400, 100)
-	tt := ternTestView(t, "```dot\n"+dot+"\n```\n", &ms.prose, 800, 500)
+	tt := testView(t, "```dot\n"+dot+"\n```\n", &ms.prose, 800, 500)
 	if !tt.HasText("Graphviz") || !tt.HasText("Source") {
 		t.Fatalf("DOT header missing: %q", tt.Texts())
 	}
@@ -348,12 +351,12 @@ func TestTernMdDotGraphviz(t *testing.T) {
 	if !tt.HasText("rankdir=LR") {
 		t.Fatalf("DOT source not shown: %q", tt.Texts())
 	}
-	if _, ok := ternDotToMermaid("graph { a -- b }"); !ok {
+	if _, ok := dotToMermaid("graph { a -- b }"); !ok {
 		t.Fatal("undirected DOT failed")
 	}
 }
 
-func TestTernMdTikzAndLatexMath(t *testing.T) {
+func TestMdFigTikzAndLatexMath(t *testing.T) {
 	tikz := `\begin{tikzpicture}[scale=1]
   \coordinate (A) at (0,0);
   \draw[->, thick, red!60] (A) -- (2,1);
@@ -366,7 +369,7 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
   \node[draw, circle] at (1.5,1.5) {$x$};
   \foreach \x in {1,2,3} { \node at (\x,2) {$\x$}; }
 \end{tikzpicture}`
-	svg, ok := ternTikzRender(tikz)
+	svg, ok := mdtikz.Render(tikz)
 	if !ok || !strings.HasPrefix(svg, "<svg") {
 		t.Fatalf("TikZ SVG = %q, %v", svg, ok)
 	}
@@ -376,34 +379,17 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 	if strings.Count(svg, "<text") < 4 {
 		t.Fatalf("foreach did not expand: %d texts", strings.Count(svg, "<text"))
 	}
-	if parsed, ok := ternCachedSVG(svg); !ok {
+	if parsed, ok := cachedSVG(svg); !ok {
 		t.Fatal("SVG did not parse")
 	} else if w, h := parsed.Size(); w < 200 || h < 200 || w > 450 || h > 292 {
 		t.Fatalf("TikZ fixture size = %.1fx%.1f, want a fitted panel-sized picture", w, h)
 	}
-	// Bare coordinates and dimensions are TikZ's default 1cm, not points;
-	// bare stroke widths stay points.
-	if v, ok := ternTikzLength("2"); !ok || math.Abs(v-2*ternTikzCM) > 1e-6 {
-		t.Fatalf("bare 2 = %v, %v, want 2cm", v, ok)
-	}
-	if v, ok := ternTikzLengthPt("1"); !ok || v != 1 {
-		t.Fatalf("bare line width 1 = %v, %v, want 1pt", v, ok)
-	}
-	st := ternTikzDefaultStyle()
-	ternTikzApplyStyle(&st, "line width=2", nil)
-	if math.Abs(st.lineWidth-2) > 1e-6 {
-		t.Fatalf("line width=2 = %v, want 2pt", st.lineWidth)
-	}
-	ternTikzApplyStyle(&st, "step=0.5", nil)
-	if math.Abs(st.step-0.5*ternTikzCM) > 1e-6 {
-		t.Fatalf("step=0.5 = %v, want 0.5cm", st.step)
-	}
 	line := `\begin{tikzpicture}\draw (0,0) -- (2,1);\end{tikzpicture}`
-	lineSVG, ok := ternTikzRender(line)
+	lineSVG, ok := mdtikz.Render(line)
 	if !ok {
 		t.Fatal("simple line TikZ failed")
 	}
-	parsed, ok := ternCachedSVG(lineSVG)
+	parsed, ok := cachedSVG(lineSVG)
 	if !ok {
 		t.Fatal("simple line SVG did not parse")
 	}
@@ -414,7 +400,7 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 	if ratio := float64(lw-8) / float64(lh-8); math.Abs(ratio-2) > 0.05 {
 		t.Fatalf("line (0,0)--(2,1) aspect = %.3f, want 2", ratio)
 	}
-	if _, ok := ternTikzRender(`\begin{tikzpicture}\begin{axis}\draw (0,0)--(1,1);\end{axis}\end{tikzpicture}`); ok {
+	if _, ok := mdtikz.Render(`\begin{tikzpicture}\begin{axis}\draw (0,0)--(1,1);\end{axis}\end{tikzpicture}`); ok {
 		t.Fatal("pgfplots axis should be unsupported")
 	}
 	extraTikz := `\begin{tikzpicture}
@@ -422,20 +408,8 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
   \draw[<-] (0,0) circle[radius=0.3];
   \foreach \x in {1,...,3} { \node[draw=red, fill=blue!20] at (\x,0) {A}; }
 \end{tikzpicture}`
-	if svg, ok := ternTikzRender(extraTikz); !ok || strings.Count(svg, "<text") != 3 {
+	if svg, ok := mdtikz.Render(extraTikz); !ok || strings.Count(svg, "<text") != 3 {
 		t.Fatalf("extra TikZ failed: ok=%v svg=%s", ok, svg)
-	}
-	if _, ok := ternTikzEval("min(1)"); ok {
-		t.Fatal("min(1) should fail without panicking")
-	}
-	if _, ok := ternTikzEval("max(1)"); ok {
-		t.Fatal("max(1) should fail without panicking")
-	}
-	if v, ok := ternTikzEval("min(2,1)"); !ok || v != 1 {
-		t.Fatalf("min(2,1) = %v, %v", v, ok)
-	}
-	if v, ok := ternTikzEval("max(2,1)"); !ok || v != 2 {
-		t.Fatalf("max(2,1) = %v, %v", v, ok)
 	}
 	for _, bad := range []string{
 		`\begin{tikzpicture}\draw (min(1),0) -- (1,1);\end{tikzpicture}`,
@@ -450,7 +424,7 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 		`\begin{tikzpicture}\begin{scope}[shift={(1,1)}]\draw (0,0)--(1,1);\end{scope}\end{tikzpicture}`,
 		`\begin{tikzpicture}\draw (0,0) to[bend left] (1,0);\end{tikzpicture}`,
 	} {
-		if _, ok := ternTikzRender(bad); ok {
+		if _, ok := mdtikz.Render(bad); ok {
 			t.Errorf("unsupported TikZ did not fail closed: %s", bad)
 		}
 	}
@@ -460,7 +434,7 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 		`\begin{tikzpicture}\color{red}\draw (0,0)--(1,1);\end{tikzpicture}`,
 		`\begin{tikzpicture}\begin{scope}[red]\draw (0,0)--(1,1);\end{scope}\end{tikzpicture}`,
 	} {
-		if _, ok := ternTikzRender(good); !ok {
+		if _, ok := mdtikz.Render(good); !ok {
 			t.Errorf("supported TikZ failed: %s", good)
 		}
 	}
@@ -472,7 +446,7 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 		ms = a.msgMarkdown(a.palette(c))
 		ui.Text(c, "ok")
 	}, 400, 100)
-	tt := ternTestView(t, "```tikz\n"+tikz+"\n```\n", &ms.prose, 800, 600)
+	tt := testView(t, "```tikz\n"+tikz+"\n```\n", &ms.prose, 800, 600)
 	if !tt.HasText("TikZ") || !tt.HasText("Source") {
 		t.Fatalf("TikZ header missing: %q", tt.Texts())
 	}
@@ -483,39 +457,39 @@ func TestTernMdTikzAndLatexMath(t *testing.T) {
 		t.Fatalf("TikZ source not shown: %q", tt.Texts())
 	}
 	latex := "```latex\n\\begin{tikzpicture}\n\\draw (0,0) -- (1,1);\n\\end{tikzpicture}\n```\n"
-	lt := ternTestView(t, latex, &ms.prose, 700, 500)
+	lt := testView(t, latex, &ms.prose, 700, 500)
 	if !lt.HasText("LaTeX · TikZ") {
 		t.Fatalf("latex picture header: %q", lt.Texts())
 	}
-	mathFence := ternTestView(t, "```math\nx^2 + y^2 = z^2\n```\n", &ms.prose, 600, 300)
+	mathFence := testView(t, "```math\nx^2 + y^2 = z^2\n```\n", &ms.prose, 600, 300)
 	if !mathFence.HasText("x^2 + y^2 = z^2") {
 		t.Fatalf("math fence missing: %q", mathFence.Texts())
 	}
-	latexMath := ternTestView(t, "```tex\n\\frac{a}{b}\n```\n", &ms.prose, 600, 300)
+	latexMath := testView(t, "```tex\n\\frac{a}{b}\n```\n", &ms.prose, 600, 300)
 	if !latexMath.HasText(`\frac{a}{b}`) {
 		t.Fatalf("latex math fence missing: %q", latexMath.Texts())
 	}
-	unsupported := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	unsupported := testView(t, "```tikz\n\\begin{tikzpicture}\\begin{axis}\\end{axis}\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
 	if !unsupported.HasText(`\begin{axis}`) {
 		t.Fatalf("unsupported TikZ fallback: %q", unsupported.Texts())
 	}
-	singleArg := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\draw (min(1),0) -- (1,1);\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	singleArg := testView(t, "```tikz\n\\begin{tikzpicture}\\draw (min(1),0) -- (1,1);\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
 	if !singleArg.HasText("min(1)") {
 		t.Fatalf("single-arg min did not fall back to source: %q", singleArg.Texts())
 	}
-	unknownPath := ternTestView(t, "```tikz\n\\begin{tikzpicture}\\draw (0,0) plot coordinates {(1,1)};\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
+	unknownPath := testView(t, "```tikz\n\\begin{tikzpicture}\\draw (0,0) plot coordinates {(1,1)};\\end{tikzpicture}\n```\n", &ms.prose, 600, 300)
 	if !unknownPath.HasText("plot coordinates") {
 		t.Fatalf("unknown path op did not fall back to source: %q", unknownPath.Texts())
 	}
 }
 
-func TestTernMd3DMeshes(t *testing.T) {
+func TestMdFig3DMeshes(t *testing.T) {
 	obj := "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n"
 	stl := "solid s\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid s\n"
 	ply := "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n1 1 0\n0 1 0\n4 0 1 2 3\n"
 	for lang, src := range map[string]string{"obj": obj, "stl": stl, "ply": ply} {
-		m, ok := ternParseMesh(lang, src)
-		if !ok || len(m.verts) == 0 || len(m.faces) == 0 || m.radius <= 0 {
+		m, ok := mdmesh.Parse(lang, src)
+		if !ok || len(m.Verts) == 0 || len(m.Faces) == 0 || m.Radius <= 0 {
 			t.Fatalf("%s mesh = %+v, %v", lang, m, ok)
 		}
 	}
@@ -527,7 +501,7 @@ func TestTernMd3DMeshes(t *testing.T) {
 		ui.Text(c, "ok")
 	}, 400, 100)
 	for lang, src := range map[string]string{"obj": obj, "stl": stl, "ply": ply} {
-		tt := ternTestView(t, "```"+lang+"\n"+src+"```\n", &ms.prose, 700, 500)
+		tt := testView(t, "```"+lang+"\n"+src+"```\n", &ms.prose, 700, 500)
 		if !tt.HasText(strings.ToUpper(lang)+" model") || !tt.HasText("Reset View") {
 			t.Fatalf("%s header missing: %q", lang, tt.Texts())
 		}
@@ -540,7 +514,7 @@ func TestTernMd3DMeshes(t *testing.T) {
 	}
 }
 
-func TestTernMdChartDataTable(t *testing.T) {
+func TestMdFigChartDataTable(t *testing.T) {
 	a := New()
 	t.Cleanup(a.Close)
 	var ms *msgUIState
@@ -549,7 +523,7 @@ func TestTernMdChartDataTable(t *testing.T) {
 		ui.Text(c, "ok")
 	}, 400, 100)
 	src := `{"kind":"bars","title":"Latency","labels":["Jan","Feb"],"unit":"ms","series":[{"label":"API","values":[10,20]}]}`
-	tt := ternTestView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
+	tt := testView(t, "```chart\n"+src+"\n```\n", &ms.prose, 700, 500)
 	if err := tt.Click("Data"); err != nil {
 		t.Fatal(err)
 	}
@@ -569,13 +543,13 @@ func TestTernMdChartDataTable(t *testing.T) {
 	}
 }
 
-func TestTernMd3DMeshScaleInvariance(t *testing.T) {
+func TestMdFig3DMeshScaleInvariance(t *testing.T) {
 	obj := func(scale float64) string {
 		return fmt.Sprintf("v 0 0 0\nv %g 0 0\nv 0 %g 0\nv 0 0 %g\nf 1 2 3\nf 1 2 4\nf 2 3 4\nf 1 3 4\n", scale, scale, scale)
 	}
 	bounds := func(t *testing.T, scale float64) (int, int, int, int) {
 		t.Helper()
-		m, ok := ternParseMesh("obj", obj(scale))
+		m, ok := mdmesh.Parse("obj", obj(scale))
 		if !ok {
 			t.Fatalf("parse scale %g failed", scale)
 		}
@@ -586,7 +560,7 @@ func TestTernMd3DMeshScaleInvariance(t *testing.T) {
 			pal = a.palette(c)
 			ui.Box(c).Fill().Draw(func(pt *ui.Painter, r ui.Rect) {
 				pt.Fill(r, pal.Card, 0)
-				ternPaintMesh(pt, r, pal, m, -0.65, 0.42, 1, false)
+				paintMesh(pt, r, pal, m, -0.65, 0.42, 1, false)
 			})
 		}, 320, 240)
 		img := tt.Image()
@@ -638,12 +612,12 @@ func absInt(v int) int {
 	return v
 }
 
-func TestTernMdInlineHooks(t *testing.T) {
+func TestMdFigInlineHooks(t *testing.T) {
 	for code, want := range map[string]bool{
 		"f474651040": true, "abcdef0": true, "1234567": false, "deadbeef": false,
 		"ABCDEF123": false, "abcdef": false, "abcdefabcdefabcdefabcdefabcdefabcdefa": false,
 	} {
-		if got := ternIsCommitHash(code); got != want {
+		if got := isCommitHash(code); got != want {
 			t.Errorf("commit %q = %v, want %v", code, got, want)
 		}
 	}
@@ -653,12 +627,12 @@ func TestTernMdInlineHooks(t *testing.T) {
 		"localhost:8080": false, "example.com:80": false, "0.0.0.0:3000": false,
 		"https://x/y.ts:3": false, "Makefile:3": false, "foo.ts:0": false, "foo.ts:42x": false,
 	} {
-		if got := ternIsFileLocation(code); got != want {
+		if got := isFileLocation(code); got != want {
 			t.Errorf("location %q = %v, want %v", code, got, want)
 		}
 	}
 	for code, want := range map[string]bool{"#fff": true, "#ff8800": true, "#ff8800cc": true, "#abcd": false, "ff8800": false} {
-		if _, got := ternHexColor(code); got != want {
+		if _, got := hexColor(code); got != want {
 			t.Errorf("hex %q = %v, want %v", code, got, want)
 		}
 	}
@@ -690,7 +664,7 @@ func TestTernMdInlineHooks(t *testing.T) {
 		t.Fatal("severity badge missing")
 	}
 	src := "Run `f474651040`, edit `src/foo.ts:42`, color `#ff8800`, [INFERENCE: likely] and [INFERENCE].\n\n| Sev |\n|---|\n| high |\n\nCopy `npm install`.\n"
-	tt := ternTestView(t, src, &ms.prose, 800, 500)
+	tt := testView(t, src, &ms.prose, 800, 500)
 	for _, want := range []string{"f474651040", "src/foo.ts:42", "#ff8800", "INFERENCE", "high", "npm install"} {
 		if !tt.HasText(want) {
 			t.Fatalf("inline %q missing: %q", want, tt.Texts())
@@ -728,7 +702,7 @@ func TestTernMdInlineHooks(t *testing.T) {
 			return true
 		},
 	}
-	linkTT := ternTestView(t, "See `src/foo.ts:42`.", o, 500, 200)
+	linkTT := testView(t, "See `src/foo.ts:42`.", o, 500, 200)
 	if err := linkTT.Click("src/foo.ts:42"); err != nil {
 		t.Fatal(err)
 	}
@@ -748,7 +722,7 @@ func TestTernMdInlineHooks(t *testing.T) {
 			return true
 		},
 	}
-	explicitTT := ternTestView(t, "See [`src/foo.ts:42`](<alma-file:src%2Ffoo.ts:42>).", explicit, 500, 200)
+	explicitTT := testView(t, "See [`src/foo.ts:42`](<alma-file:src%2Ffoo.ts:42>).", explicit, 500, 200)
 	if !explicitTT.HasText("src/foo.ts:42") {
 		t.Fatalf("explicit file link text missing: %q", explicitTT.Texts())
 	}
@@ -760,7 +734,7 @@ func TestTernMdInlineHooks(t *testing.T) {
 	}
 }
 
-func TestTernMdChatAndHerdrWiring(t *testing.T) {
+func TestMdFigChatAndHerdrWiring(t *testing.T) {
 	a := New()
 	t.Cleanup(a.Close)
 	var ms *msgUIState
@@ -810,12 +784,12 @@ func TestTernMdChatAndHerdrWiring(t *testing.T) {
 		"ply":       "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n",
 	}
 	for lang, src := range fences {
-		tt := ternTestView(t, "```"+lang+"\n"+src+"\n```\n", &hm.reply, 700, 500)
+		tt := testView(t, "```"+lang+"\n"+src+"\n```\n", &hm.reply, 700, 500)
 		if len(tt.Texts()) == 0 {
 			t.Errorf("Herdr %s rendered no text", lang)
 		}
 	}
-	inline := ternTestView(t, "Run `f474651040` and `npm install`.", &hm.reply, 600, 200)
+	inline := testView(t, "Run `f474651040` and `npm install`.", &hm.reply, 600, 200)
 	if err := inline.Click("f474651040"); err != nil {
 		t.Fatal(err)
 	}

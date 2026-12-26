@@ -1,31 +1,31 @@
 package app
 
-// ternLRU is a bounded O(1) least-recently-used cache: a map to an index
+// sourceLRU is a bounded O(1) least-recently-used cache: a map to an index
 // in an intrusive doubly-linked list stored in a slice. Hits move the
 // entry to the front without allocating; puts reuse evicted slots and call
 // onEvict outside the cache's bookkeeping.
 //
 // Not goroutine-safe: callers that share one across goroutines hold their
 // own mutex.
-type ternLRU[K comparable, V any] struct {
+type sourceLRU[K comparable, V any] struct {
 	capacity int
 	m        map[K]int
-	ent      []ternLRUEnt[K, V]
+	ent      []sourceLRUEnt[K, V]
 	free     []int
 	head     int // most recently used, -1 when empty
 	tail     int // least recently used
 	onEvict  func(K, V)
 }
 
-type ternLRUEnt[K comparable, V any] struct {
+type sourceLRUEnt[K comparable, V any] struct {
 	key        K
 	val        V
 	prev, next int
 	live       bool
 }
 
-func newTernLRU[K comparable, V any](capacity int, onEvict func(K, V)) *ternLRU[K, V] {
-	return &ternLRU[K, V]{
+func newSourceLRU[K comparable, V any](capacity int, onEvict func(K, V)) *sourceLRU[K, V] {
+	return &sourceLRU[K, V]{
 		capacity: capacity,
 		m:        make(map[K]int, capacity),
 		head:     -1,
@@ -35,7 +35,7 @@ func newTernLRU[K comparable, V any](capacity int, onEvict func(K, V)) *ternLRU[
 }
 
 // get returns k's value, marking it most recently used.
-func (c *ternLRU[K, V]) get(k K) (V, bool) {
+func (c *sourceLRU[K, V]) get(k K) (V, bool) {
 	var zero V
 	if c == nil || c.capacity <= 0 {
 		return zero, false
@@ -49,7 +49,7 @@ func (c *ternLRU[K, V]) get(k K) (V, bool) {
 }
 
 // put stores v under k, evicting the least recently used entry when full.
-func (c *ternLRU[K, V]) put(k K, v V) {
+func (c *sourceLRU[K, V]) put(k K, v V) {
 	if c == nil || c.capacity <= 0 {
 		return
 	}
@@ -64,7 +64,7 @@ func (c *ternLRU[K, V]) put(k K, v V) {
 		c.free = c.free[:n-1]
 	} else {
 		i = len(c.ent)
-		c.ent = append(c.ent, ternLRUEnt[K, V]{})
+		c.ent = append(c.ent, sourceLRUEnt[K, V]{})
 	}
 	e := &c.ent[i]
 	e.key, e.val, e.live = k, v, true
@@ -83,7 +83,7 @@ func (c *ternLRU[K, V]) put(k K, v V) {
 }
 
 // clear drops every entry, calling onEvict for each.
-func (c *ternLRU[K, V]) clear() {
+func (c *sourceLRU[K, V]) clear() {
 	if c == nil {
 		return
 	}
@@ -92,7 +92,7 @@ func (c *ternLRU[K, V]) clear() {
 	}
 }
 
-func (c *ternLRU[K, V]) evictTail() {
+func (c *sourceLRU[K, V]) evictTail() {
 	i := c.tail
 	if i < 0 {
 		return
@@ -112,7 +112,7 @@ func (c *ternLRU[K, V]) evictTail() {
 	}
 }
 
-func (c *ternLRU[K, V]) release(i int) {
+func (c *sourceLRU[K, V]) release(i int) {
 	e := &c.ent[i]
 	var zk K
 	var zv V
@@ -120,7 +120,7 @@ func (c *ternLRU[K, V]) release(i int) {
 	c.free = append(c.free, i)
 }
 
-func (c *ternLRU[K, V]) moveFront(i int) {
+func (c *sourceLRU[K, V]) moveFront(i int) {
 	if i == c.head {
 		return
 	}
@@ -144,7 +144,7 @@ func (c *ternLRU[K, V]) moveFront(i int) {
 	}
 }
 
-func (c *ternLRU[K, V]) len() int {
+func (c *sourceLRU[K, V]) len() int {
 	if c == nil {
 		return 0
 	}

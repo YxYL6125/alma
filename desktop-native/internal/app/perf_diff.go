@@ -10,8 +10,8 @@ import (
 // whole-file fallback for inputs too large or too different to align.
 
 const (
-	ternDiffMaxProduct = 4_000_000 // old full-matrix cutoff, kept as the big-file fallback
-	ternDiffMaxD       = 512       // ponytail: bounded trace (~0.5 MB); raise if large rewrites need exact alignment
+	diffMaxProduct = 4_000_000 // old full-matrix cutoff, kept as the big-file fallback
+	diffMaxD       = 512       // ponytail: bounded trace (~0.5 MB); raise if large rewrites need exact alignment
 )
 
 // hdcDiffCache keeps the last Herdr diff line lists, so a frame redraw
@@ -20,8 +20,8 @@ type hdcDiffKey struct{ old, new string }
 
 var hdcDiffs = struct {
 	mu sync.Mutex
-	c  *ternLRU[hdcDiffKey, []msgDiffLine]
-}{c: newTernLRU[hdcDiffKey, []msgDiffLine](32, nil)}
+	c  *sourceLRU[hdcDiffKey, []msgDiffLine]
+}{c: newSourceLRU[hdcDiffKey, []msgDiffLine](32, nil)}
 
 // hdcDiffLines is msgLineDiff cached for herdr's diff view. The returned
 // slice is shared and must not be mutated.
@@ -40,10 +40,10 @@ func hdcDiffLines(oldS, newS string) []msgDiffLine {
 	return lines
 }
 
-// ternLineOffsets records where each line starts: off[0..n-1] are starts
+// lineOffsets records where each line starts: off[0..n-1] are starts
 // and off[n] is len(s), with the same lines strings.Split(s, "\n") gives
 // for non-empty s. Offsets avoid allocating a []string header per line.
-func ternLineOffsets(s string) []int32 {
+func lineOffsets(s string) []int32 {
 	if s == "" {
 		return nil
 	}
@@ -63,43 +63,43 @@ func ternLineOffsets(s string) []int32 {
 	return append(off, int32(len(s)))
 }
 
-// ternLineAt returns line i of s (0-based) from its offsets.
-func ternLineAt(s string, off []int32, i int) string {
+// lineAt returns line i of s (0-based) from its offsets.
+func lineAt(s string, off []int32, i int) string {
 	if i+1 < len(off)-1 {
 		return s[off[i] : off[i+1]-1]
 	}
 	return s[off[i]:off[len(off)-1]]
 }
 
-// ternLineView is a slice of lines of s starting at line lo.
-type ternLineView struct {
+// lineView is a slice of lines of s starting at line lo.
+type lineView struct {
 	s   string
 	off []int32
 	lo  int
 	n   int
 }
 
-func (v ternLineView) at(i int) string { return ternLineAt(v.s, v.off, v.lo+i) }
+func (v lineView) at(i int) string { return lineAt(v.s, v.off, v.lo+i) }
 
-func ternLineDiff(a, b string) []msgDiffLine {
+func lineDiff(a, b string) []msgDiffLine {
 	if a == b {
 		if a == "" {
 			return nil
 		}
-		off := ternLineOffsets(a)
+		off := lineOffsets(a)
 		n := len(off) - 1
 		out := make([]msgDiffLine, n)
 		for i := range n {
-			out[i] = msgDiffLine{op: ' ', old: int32(i + 1), new: int32(i + 1), text: ternLineAt(a, off, i)}
+			out[i] = msgDiffLine{op: ' ', old: int32(i + 1), new: int32(i + 1), text: lineAt(a, off, i)}
 		}
 		return out
 	}
-	x := ternLineView{s: a, off: ternLineOffsets(a)}
-	y := ternLineView{s: b, off: ternLineOffsets(b)}
+	x := lineView{s: a, off: lineOffsets(a)}
+	y := lineView{s: b, off: lineOffsets(b)}
 	x.n, y.n = len(x.off)-1, len(y.off)-1
 	n, m := x.n, y.n
-	if n*m > ternDiffMaxProduct {
-		return ternDiffAll(x, y)
+	if n*m > diffMaxProduct {
+		return diffAll(x, y)
 	}
 	p := 0
 	for p < n && p < m && x.at(p) == y.at(p) {
@@ -134,11 +134,11 @@ func ternLineDiff(a, b string) []msgDiffLine {
 		}
 		return out
 	}
-	xm := ternLineView{s: x.s, off: x.off, lo: p, n: nMid}
-	ym := ternLineView{s: y.s, off: y.off, lo: p, n: mMid}
-	trace, d, ok := ternMyersTrace(xm, ym, ternDiffMaxD)
+	xm := lineView{s: x.s, off: x.off, lo: p, n: nMid}
+	ym := lineView{s: y.s, off: y.off, lo: p, n: mMid}
+	trace, d, ok := myersTrace(xm, ym, diffMaxD)
 	if !ok {
-		return ternDiffMiddleFallback(x, y, p, s)
+		return diffMiddleFallback(x, y, p, s)
 	}
 	ins := (d + mMid - nMid) / 2
 	midLen := nMid + ins
@@ -146,7 +146,7 @@ func ternLineDiff(a, b string) []msgDiffLine {
 	for i := range p {
 		out[i] = msgDiffLine{op: ' ', old: int32(i + 1), new: int32(i + 1), text: x.at(i)}
 	}
-	ternMyersFill(out, p+midLen, xm, ym, trace, p, p)
+	myersFill(out, p+midLen, xm, ym, trace, p, p)
 	for k := range s {
 		oldI, newI := n-s+k, m-s+k
 		out[p+midLen+k] = msgDiffLine{op: ' ', old: int32(oldI + 1), new: int32(newI + 1), text: x.at(oldI)}
@@ -154,7 +154,7 @@ func ternLineDiff(a, b string) []msgDiffLine {
 	return out
 }
 
-func ternDiffAll(x, y ternLineView) []msgDiffLine {
+func diffAll(x, y lineView) []msgDiffLine {
 	out := make([]msgDiffLine, 0, x.n+y.n)
 	for i := range x.n {
 		out = append(out, msgDiffLine{op: '-', old: int32(i + 1), text: x.at(i)})
@@ -165,7 +165,7 @@ func ternDiffAll(x, y ternLineView) []msgDiffLine {
 	return out
 }
 
-func ternDiffMiddleFallback(x, y ternLineView, p, s int) []msgDiffLine {
+func diffMiddleFallback(x, y lineView, p, s int) []msgDiffLine {
 	n, m := x.n, y.n
 	nMid, mMid := n-p-s, m-p-s
 	out := make([]msgDiffLine, 0, p+nMid+mMid+s)
@@ -185,9 +185,9 @@ func ternDiffMiddleFallback(x, y ternLineView, p, s int) []msgDiffLine {
 	return out
 }
 
-// ternMyersTrace runs Myers' greedy forward pass up to maxD edits,
+// myersTrace runs Myers' greedy forward pass up to maxD edits,
 // returning the per-d V snapshots (cur[k+d] = furthest x on diagonal k).
-func ternMyersTrace(x, y ternLineView, maxD int) ([][]int32, int, bool) {
+func myersTrace(x, y lineView, maxD int) ([][]int32, int, bool) {
 	n, m := x.n, y.n
 	if maxD > n+m {
 		maxD = n + m
@@ -230,9 +230,9 @@ func ternMyersTrace(x, y ternLineView, maxD int) ([][]int32, int, bool) {
 	return nil, 0, false
 }
 
-// ternMyersFill walks trace backwards and writes the middle's diff lines
+// myersFill walks trace backwards and writes the middle's diff lines
 // into out[..end] (end is exclusive), numbering from offOld/offNew.
-func ternMyersFill(out []msgDiffLine, end int, x, y ternLineView, trace [][]int32, offOld, offNew int) {
+func myersFill(out []msgDiffLine, end int, x, y lineView, trace [][]int32, offOld, offNew int) {
 	cx, cy := x.n, y.n
 	pos := end
 	for d := len(trace) - 1; d >= 0; d-- {

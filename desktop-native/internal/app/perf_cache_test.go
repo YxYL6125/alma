@@ -9,9 +9,9 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-func TestTernLRUOrderEvictAndReuse(t *testing.T) {
+func TestSourceLRUOrderEvictAndReuse(t *testing.T) {
 	var evicted []string
-	c := newTernLRU[string, int](3, func(k string, v int) { evicted = append(evicted, fmt.Sprintf("%s=%d", k, v)) })
+	c := newSourceLRU[string, int](3, func(k string, v int) { evicted = append(evicted, fmt.Sprintf("%s=%d", k, v)) })
 	for _, k := range []string{"a", "b", "c"} {
 		c.put(k, len(evicted)+len(k))
 	}
@@ -51,9 +51,9 @@ func TestTernLRUOrderEvictAndReuse(t *testing.T) {
 	}
 }
 
-// ternRefDiffDP is the old O(N*M) LCS implementation, kept as the
+// refDiffDP is the old O(N*M) LCS implementation, kept as the
 // differential reference for the Myers fast path.
-func ternRefDiffDP(a, b string) []msgDiffLine {
+func refDiffDP(a, b string) []msgDiffLine {
 	var x, y []string
 	if a != "" {
 		x = strings.Split(a, "\n")
@@ -94,7 +94,7 @@ func ternRefDiffDP(a, b string) []msgDiffLine {
 	return out
 }
 
-func ternDiffCheckInvariants(t *testing.T, a, b string, got []msgDiffLine) {
+func diffCheckInvariants(t *testing.T, a, b string, got []msgDiffLine) {
 	t.Helper()
 	var oldLines, newLines []string
 	oldWant, newWant := 1, 1
@@ -135,7 +135,7 @@ func ternDiffCheckInvariants(t *testing.T, a, b string, got []msgDiffLine) {
 	}
 }
 
-func TestTernLineDiffExhaustiveReference(t *testing.T) {
+func TestLineDiffExhaustiveReference(t *testing.T) {
 	words := []string{"a", "b", "c"}
 	var seqs []string
 	var build func(prefix []string, left int)
@@ -152,8 +152,8 @@ func TestTernLineDiffExhaustiveReference(t *testing.T) {
 	for _, a := range seqs {
 		for _, b := range seqs {
 			got := msgLineDiff(a, b)
-			ternDiffCheckInvariants(t, a, b, got)
-			ref := ternRefDiffDP(a, b)
+			diffCheckInvariants(t, a, b, got)
+			ref := refDiffDP(a, b)
 			gotSpaces, refSpaces := 0, 0
 			for _, l := range got {
 				if l.op == ' ' {
@@ -168,7 +168,7 @@ func TestTernLineDiffExhaustiveReference(t *testing.T) {
 			if gotSpaces != refSpaces {
 				t.Fatalf("%q -> %q: LCS %d, want %d", a, b, gotSpaces, refSpaces)
 			}
-			if ternAllUnique(a, b) {
+			if allUnique(a, b) {
 				if len(got) != len(ref) {
 					t.Fatalf("%q -> %q: len %d, want %d", a, b, len(got), len(ref))
 				}
@@ -182,9 +182,9 @@ func TestTernLineDiffExhaustiveReference(t *testing.T) {
 	}
 }
 
-// ternAllUnique reports that neither input repeats a line, where the
+// allUnique reports that neither input repeats a line, where the
 // reference LCS tie order is unambiguous.
-func ternAllUnique(a, b string) bool {
+func allUnique(a, b string) bool {
 	seen := map[string]bool{}
 	for _, s := range strings.Split(a, "\n") {
 		if seen[s] {
@@ -202,8 +202,8 @@ func ternAllUnique(a, b string) bool {
 	return true
 }
 
-func TestTernLineDiffEdges(t *testing.T) {
-	bigOld, bigNew := ternBenchDiffPair()
+func TestLineDiffEdges(t *testing.T) {
+	bigOld, bigNew := benchDiffPair()
 	cases := [][2]string{
 		{"", ""},
 		{"a", "a"},
@@ -223,8 +223,8 @@ func TestTernLineDiffEdges(t *testing.T) {
 	}
 	for _, c := range cases {
 		got := msgLineDiff(c[0], c[1])
-		ternDiffCheckInvariants(t, c[0], c[1], got)
-		ref := ternRefDiffDP(c[0], c[1])
+		diffCheckInvariants(t, c[0], c[1], got)
+		ref := refDiffDP(c[0], c[1])
 		gotSpaces, refSpaces := 0, 0
 		for _, l := range got {
 			if l.op == ' ' {
@@ -245,7 +245,7 @@ func TestTernLineDiffEdges(t *testing.T) {
 	}
 }
 
-func TestTernM2BmLatestBounded(t *testing.T) {
+func TestM2BmLatestBounded(t *testing.T) {
 	latest := map[string]uint64{}
 	for i := range m2BmLatestMax + 20 {
 		m2BmRememberLatest(latest, fmt.Sprintf("block-%d", i), uint64(i+1))
@@ -269,15 +269,15 @@ func TestTernM2BmLatestBounded(t *testing.T) {
 	}
 }
 
-func TestTernMermaidStreamingSupersedesStale(t *testing.T) {
+func TestMermaidStreamingSupersedesStale(t *testing.T) {
 	base := "graph TD\n  A[Start] --> B[Build]\n"
 	code1 := base + "  B --> C[One]\n"
 	code2 := base + "  B --> C[Two]\n  C --> D[Done]\n"
 	// Block the worker with a closed render so both streaming snapshots
 	// are queued before either runs.
 	blocker := m2BmRequest("graph TD\n  X[Warm] --> Y[Warm]\n", false, nil)
-	e1 := m2BmRequestFor("tern-test-block", code1, true, nil)
-	e2 := m2BmRequestFor("tern-test-block", code2, true, nil)
+	e1 := m2BmRequestFor("md-test-block", code1, true, nil)
+	e2 := m2BmRequestFor("md-test-block", code2, true, nil)
 	for _, e := range []*m2BmEntry{blocker, e1, e2} {
 		select {
 		case <-e.done:
@@ -293,8 +293,8 @@ func TestTernMermaidStreamingSupersedesStale(t *testing.T) {
 	}
 }
 
-func TestTernMdBlockEvictionCleansAuxState(t *testing.T) {
-	const lang = "tern-evict-lang"
+func TestMdFigBlockEvictionCleansAuxState(t *testing.T) {
+	const lang = "evict-lang"
 	st0 := mdBlockState(lang, "code-0")
 	azIgs[st0] = &azIg{}
 	msSvgStates[st0] = &msSvgState{}
@@ -349,8 +349,8 @@ func TestMathGlyphCacheHitsDoNotDrift(t *testing.T) {
 	}
 }
 
-func TestTernMermaidNativeFirstAndDraws(t *testing.T) {
-	code := ternBenchMermaidFlowchart()
+func TestMermaidNativeFirstAndDraws(t *testing.T) {
+	code := benchMermaidFlowchart()
 	col := merPalette(paletteDark)
 	a := New()
 	defer a.Close()

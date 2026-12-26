@@ -1,6 +1,6 @@
 package app
 
-// Tern's inline Markdown conveniences: commit chips, file-location glyphs,
+// Inline Markdown conveniences: commit chips, file-location glyphs,
 // hex swatches, inference/severity pills and click-to-copy code spans.
 
 import (
@@ -13,9 +13,9 @@ import (
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
-const ternCommitScheme = "alma-commit:"
+const commitScheme = "alma-commit:"
 
-func ternIsCommitHash(code string) bool {
+func isCommitHash(code string) bool {
 	if len(code) < 7 || len(code) > 40 {
 		return false
 	}
@@ -34,7 +34,7 @@ func ternIsCommitHash(code string) bool {
 	return digit && letter
 }
 
-func ternIsFileLocation(code string) bool {
+func isFileLocation(code string) bool {
 	if code == "" || strings.Contains(code, "://") || strings.HasPrefix(strings.ToLower(code), "www.") {
 		return false
 	}
@@ -57,14 +57,14 @@ func ternIsFileLocation(code string) bool {
 	segment := at
 	for at < len(code) {
 		start := at
-		for at < len(code) && ternPathByte(code[at]) {
+		for at < len(code) && pathByte(code[at]) {
 			at++
 		}
 		if at == start {
 			return false
 		}
 		segment = start
-		if at < len(code) && code[at] == '/' && at+1 < len(code) && ternPathByte(code[at+1]) {
+		if at < len(code) && code[at] == '/' && at+1 < len(code) && pathByte(code[at+1]) {
 			at++
 			slash = true
 			continue
@@ -96,13 +96,13 @@ func ternIsFileLocation(code string) bool {
 		return false
 	}
 	at++
-	line, n, ok := ternLocationNumber(code, at)
+	line, n, ok := locationNumber(code, at)
 	if !ok || line < 1 {
 		return false
 	}
 	at += n
 	if at < len(code) && code[at] == ':' {
-		if _, n, ok := ternLocationNumber(code, at+1); ok {
+		if _, n, ok := locationNumber(code, at+1); ok {
 			at += 1 + n
 		}
 	} else if at < len(code) && (code[at] == '-' || strings.HasPrefix(code[at:], "–")) {
@@ -110,21 +110,21 @@ func ternIsFileLocation(code string) bool {
 		if strings.HasPrefix(code[at:], "–") {
 			step = len("–")
 		}
-		if _, n, ok := ternLocationNumber(code, at+step); ok {
+		if _, n, ok := locationNumber(code, at+step); ok {
 			at += step + n
 		}
 	}
 	return at == len(code)
 }
 
-func ternPathByte(c byte) bool {
+func pathByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
 		strings.IndexByte("_.@+-", c) >= 0
 }
 
 func isASCIIAlpha(c byte) bool { return c|0x20 >= 'a' && c|0x20 <= 'z' }
 
-func ternLocationNumber(s string, at int) (int, int, bool) {
+func locationNumber(s string, at int) (int, int, bool) {
 	n := 0
 	for at+n < len(s) && s[at+n] >= '0' && s[at+n] <= '9' && n < 8 {
 		n++
@@ -139,7 +139,7 @@ func ternLocationNumber(s string, at int) (int, int, bool) {
 	return v, n, true
 }
 
-func ternHexColor(code string) (ui.Color, bool) {
+func hexColor(code string) (ui.Color, bool) {
 	s := strings.TrimSpace(code)
 	if len(s) != 4 && len(s) != 7 && len(s) != 9 || s[0] != '#' {
 		return ui.Color{}, false
@@ -156,15 +156,15 @@ func ternHexColor(code string) (ui.Color, bool) {
 	return ui.Hex(s), true
 }
 
-func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
+func mdInlineOptions(p *theme.Palette, o *markdown.Options) {
 	o.CommitLink = func(code string) string {
-		if ternIsCommitHash(code) {
-			return ternCommitScheme + code
+		if isCommitHash(code) {
+			return commitScheme + code
 		}
 		return ""
 	}
 	o.CodePrefix = func(code, dest string, size float32) (markdown.InlineObject, bool) {
-		if col, ok := ternHexColor(code); ok {
+		if col, ok := hexColor(code); ok {
 			s := size * 0.84
 			return markdown.InlineObject{
 				Width: s + 3, Height: s,
@@ -175,22 +175,22 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 				},
 			}, true
 		}
-		if strings.HasPrefix(dest, ternCommitScheme) || dest == "" && ternIsCommitHash(code) {
+		if strings.HasPrefix(dest, commitScheme) || dest == "" && isCommitHash(code) {
 			s := size * 0.92
-			accent := ternSeriesColors(p)[0]
+			accent := seriesColors(p)[0]
 			return markdown.InlineObject{
 				Width: s + 3, Height: s,
 				Draw: func(pa *ui.Painter, r ui.Rect) {
-					pa.Icon(ternIcCommit, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, accent)
+					pa.Icon(icCommit, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, accent)
 				},
 			}, true
 		}
-		if ternIsFileLocation(code) {
+		if isFileLocation(code) {
 			s := size * 0.9
 			return markdown.InlineObject{
 				Width: s + 3, Height: s,
 				Draw: func(pa *ui.Painter, r ui.Rect) {
-					pa.Icon(ternIcFile, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, p.MutedForeground)
+					pa.Icon(icFile, ui.Rect{X: r.X, Y: r.Y, W: s, H: s}, p.MutedForeground)
 				},
 			}, true
 		}
@@ -198,7 +198,7 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 	}
 	o.Badge = func(tag, note string, size float32) (ui.Span, bool) {
 		if strings.EqualFold(tag, "INFERENCE") {
-			tone := ternSeriesColors(p)[6] // validated violet slot
+			tone := seriesColors(p)[6] // validated violet slot
 			return ui.Span{
 				Text: "INFERENCE", Font: theme.FontMono, Size: size * 0.78, Weight: 600,
 				Color: tone, Background: tone.Alpha(0.13), Radius: 6, BackgroundPadding: 3,
@@ -210,11 +210,11 @@ func ternMdInlineOptions(p *theme.Palette, o *markdown.Options) {
 		tone := ui.Color{}
 		switch strings.ToLower(tag) {
 		case "high":
-			tone = ternDanger(p)
+			tone = figDanger(p)
 		case "medium":
-			tone = ternWarning(p)
+			tone = figWarning(p)
 		case "low":
-			tone = ternSuccess(p)
+			tone = figSuccess(p)
 		default:
 			return ui.Span{}, false
 		}

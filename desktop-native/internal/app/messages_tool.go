@@ -144,7 +144,7 @@ type msgDiffLine struct {
 
 // msgLineDiff is a line diff (prefix/suffix trim + Myers), old and new
 // lines numbered apart.
-func msgLineDiff(a, b string) []msgDiffLine { return ternLineDiff(a, b) }
+func msgLineDiff(a, b string) []msgDiffLine { return lineDiff(a, b) }
 
 // msgDiffBare is ToolInput bareDiff: EditToolDiff in a py-1 wrapper.
 func (a *App) msgDiffBare(c *ui.Context, p *theme.Palette, pt *api.Part, name string) {
