@@ -589,15 +589,15 @@ func ternParseGLTF(src string) (*ternMesh, bool) {
 	return m, len(m.verts) > 0 && len(m.faces) > 0
 }
 
-// ---- VRML97 / X3D ClassicVRML ----
+// ---- Shared scene lexer for VRML97 / X3D and USD ASCII ----
 
-type vrmlTok struct {
+type ternSceneTok struct {
 	kind byte // 'w' word, 's' string, 'p' punct, 'e' eof
 	text string
 }
 
-func vrmlLex(src string) []vrmlTok {
-	var out []vrmlTok
+func ternSceneLex(src, punct string, allowAt bool) []ternSceneTok {
+	var out []ternSceneTok
 	for i := 0; i < len(src); {
 		c := src[i]
 		switch {
@@ -620,21 +620,58 @@ func vrmlLex(src string) []vrmlTok {
 			if i < len(src) {
 				i++
 			}
-			out = append(out, vrmlTok{'s', sb.String()})
-		case strings.IndexByte("{}[](),", c) >= 0:
-			out = append(out, vrmlTok{'p', string(c)})
+			out = append(out, ternSceneTok{'s', sb.String()})
+		case allowAt && c == '@':
+			i++
+			j := i
+			for i < len(src) && src[i] != '@' {
+				i++
+			}
+			out = append(out, ternSceneTok{'s', src[j:i]})
+			if i < len(src) {
+				i++
+			}
+		case strings.IndexByte(punct, c) >= 0:
+			out = append(out, ternSceneTok{'p', string(c)})
 			i++
 		default:
 			j := i
-			for j < len(src) && src[j] != ' ' && src[j] != '\t' && src[j] != '\n' && src[j] != '\r' && src[j] != '#' && src[j] != '"' && strings.IndexByte("{}[](),", src[j]) < 0 {
+			for j < len(src) {
+				b := src[j]
+				if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '#' || b == '"' || (allowAt && b == '@') || strings.IndexByte(punct, b) >= 0 {
+					break
+				}
 				j++
 			}
-			out = append(out, vrmlTok{'w', src[i:j]})
+			out = append(out, ternSceneTok{'w', src[i:j]})
 			i = j
 		}
 	}
-	return append(out, vrmlTok{'e', ""})
+	return append(out, ternSceneTok{'e', ""})
 }
+
+func ternSkipBalanced(toks []ternSceneTok, at *int, open, close string) {
+	depth := 0
+	for {
+		t := toks[*at]
+		if t.kind == 'e' {
+			return
+		}
+		*at++
+		if t.kind == 'p' {
+			if t.text == open {
+				depth++
+			} else if t.text == close {
+				depth--
+				if depth <= 0 {
+					return
+				}
+			}
+		}
+	}
+}
+
+// ---- VRML97 / X3D ClassicVRML ----
 
 type vrmlNode struct {
 	typ    string
@@ -657,14 +694,14 @@ var vrmlFieldArity = map[string]int{
 }
 
 type vrmlParser struct {
-	toks []vrmlTok
+	toks []ternSceneTok
 	at   int
 	defs map[string]*vrmlNode
 }
 
-func (p *vrmlParser) peek() vrmlTok { return p.toks[p.at] }
+func (p *vrmlParser) peek() ternSceneTok { return p.toks[p.at] }
 
-func (p *vrmlParser) next() vrmlTok {
+func (p *vrmlParser) next() ternSceneTok {
 	t := p.toks[p.at]
 	if t.kind != 'e' {
 		p.at++
@@ -688,63 +725,21 @@ func (p *vrmlParser) acceptWord(s string) bool {
 	return false
 }
 
-func (p *vrmlParser) skipProto() {
-	depth := 0
-	for {
-		t := p.peek()
-		if t.kind == 'e' {
-			return
-		}
-		p.next()
-		if t.kind == 'p' {
-			if t.text == "{" {
-				depth++
-			} else if t.text == "}" {
-				depth--
-				if depth <= 0 {
-					return
-				}
-			}
-		}
-	}
-}
-
 func (p *vrmlParser) skipExternProto() {
 	p.next() // name
 	if p.peek().kind == 'p' && p.peek().text == "[" {
-		p.skipBrackets("[", "]")
+		ternSkipBalanced(p.toks, &p.at, "[", "]")
 	}
 	if p.peek().kind == 's' {
 		p.next()
 	} else if p.peek().kind == 'p' && p.peek().text == "[" {
-		p.skipBrackets("[", "]")
-	}
-}
-
-func (p *vrmlParser) skipBrackets(open, close string) {
-	depth := 0
-	for {
-		t := p.peek()
-		if t.kind == 'e' {
-			return
-		}
-		p.next()
-		if t.kind == 'p' {
-			if t.text == open {
-				depth++
-			} else if t.text == close {
-				depth--
-				if depth <= 0 {
-					return
-				}
-			}
-		}
+		ternSkipBalanced(p.toks, &p.at, "[", "]")
 	}
 }
 
 func (p *vrmlParser) parseNode() *vrmlNode {
 	if p.acceptWord("PROTO") {
-		p.skipProto()
+		ternSkipBalanced(p.toks, &p.at, "{", "}")
 		return nil
 	}
 	if p.acceptWord("EXTERNPROTO") {
@@ -1175,7 +1170,7 @@ func ternParseVRML(src string) (*ternMesh, bool) {
 	if !strings.HasPrefix(trim, "#VRML") && !strings.HasPrefix(trim, "#X3D") {
 		return nil, false
 	}
-	p := &vrmlParser{toks: vrmlLex(src), defs: map[string]*vrmlNode{}}
+	p := &vrmlParser{toks: ternSceneLex(src, "{}[](),", false), defs: map[string]*vrmlNode{}}
 	e := &vrmlEval{m: &ternMesh{}}
 	for p.peek().kind != 'e' {
 		t := p.peek()
@@ -1231,61 +1226,6 @@ func ternParseVRML(src string) (*ternMesh, bool) {
 
 // ---- USD ASCII (.usda / .usd text) ----
 
-type usdTok struct {
-	kind byte // 'w' word, 's' string, 'p' punct, 'e' eof
-	text string
-}
-
-func usdLex(src string) []usdTok {
-	var out []usdTok
-	for i := 0; i < len(src); {
-		c := src[i]
-		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
-			i++
-		case c == '#':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-		case c == '"':
-			i++
-			var sb strings.Builder
-			for i < len(src) && src[i] != '"' {
-				if src[i] == '\\' && i+1 < len(src) {
-					i++
-				}
-				sb.WriteByte(src[i])
-				i++
-			}
-			if i < len(src) {
-				i++
-			}
-			out = append(out, usdTok{'s', sb.String()})
-		case c == '@':
-			i++
-			j := i
-			for i < len(src) && src[i] != '@' {
-				i++
-			}
-			out = append(out, usdTok{'s', src[j:i]})
-			if i < len(src) {
-				i++
-			}
-		case strings.IndexByte("{}[]()=,;", c) >= 0:
-			out = append(out, usdTok{'p', string(c)})
-			i++
-		default:
-			j := i
-			for j < len(src) && src[j] != ' ' && src[j] != '\t' && src[j] != '\n' && src[j] != '\r' && src[j] != '#' && src[j] != '"' && src[j] != '@' && strings.IndexByte("{}[]()=,;", src[j]) < 0 {
-				j++
-			}
-			out = append(out, usdTok{'w', src[i:j]})
-			i = j
-		}
-	}
-	return append(out, usdTok{'e', ""})
-}
-
 type usdPrim struct {
 	typ      string
 	attrs    map[string]any
@@ -1294,14 +1234,14 @@ type usdPrim struct {
 }
 
 type usdParser struct {
-	toks   []usdTok
+	toks   []ternSceneTok
 	at     int
 	upAxis string
 }
 
-func (p *usdParser) peek() usdTok { return p.toks[p.at] }
+func (p *usdParser) peek() ternSceneTok { return p.toks[p.at] }
 
-func (p *usdParser) next() usdTok {
+func (p *usdParser) next() ternSceneTok {
 	t := p.toks[p.at]
 	if t.kind != 'e' {
 		p.at++
@@ -1315,27 +1255,6 @@ func (p *usdParser) acceptPunct(s string) bool {
 		return true
 	}
 	return false
-}
-
-func (p *usdParser) skipBalanced(open, close string) {
-	depth := 0
-	for {
-		t := p.peek()
-		if t.kind == 'e' {
-			return
-		}
-		p.next()
-		if t.kind == 'p' {
-			if t.text == open {
-				depth++
-			} else if t.text == close {
-				depth--
-				if depth <= 0 {
-					return
-				}
-			}
-		}
-	}
 }
 
 func (p *usdParser) parseLayerMeta() {
@@ -1407,7 +1326,7 @@ func (p *usdParser) value() any {
 			}
 			return out
 		case "{":
-			p.skipBalanced("{", "}")
+			ternSkipBalanced(p.toks, &p.at, "{", "}")
 			return nil
 		}
 	}
@@ -1434,7 +1353,7 @@ func (p *usdParser) parsePrim() *usdPrim {
 		p.next()
 	}
 	for p.peek().kind == 'p' && p.peek().text == "(" {
-		p.skipBalanced("(", ")")
+		ternSkipBalanced(p.toks, &p.at, "(", ")")
 	}
 	if !p.acceptPunct("{") {
 		return nil
@@ -1460,10 +1379,10 @@ func (p *usdParser) parsePrim() *usdPrim {
 			continue
 		}
 		if t.kind == 'p' && t.text == "(" {
-			p.skipBalanced("(", ")")
+			ternSkipBalanced(p.toks, &p.at, "(", ")")
 			continue
 		}
-		var pre []usdTok
+		var pre []ternSceneTok
 		for {
 			t2 := p.peek()
 			if t2.kind == 'e' || (t2.kind == 'p' && (t2.text == "=" || t2.text == "{" || t2.text == "}")) {
@@ -1472,7 +1391,7 @@ func (p *usdParser) parsePrim() *usdPrim {
 			pre = append(pre, p.next())
 		}
 		if p.peek().kind == 'p' && p.peek().text == "{" {
-			p.skipBalanced("{", "}")
+			ternSkipBalanced(p.toks, &p.at, "{", "}")
 			continue
 		}
 		if !p.acceptPunct("=") {
@@ -1677,7 +1596,7 @@ func ternParseUSD(src string) (*ternMesh, bool) {
 	if !strings.HasPrefix(trim, "#usda") {
 		return nil, false
 	}
-	p := &usdParser{toks: usdLex(src)}
+	p := &usdParser{toks: ternSceneLex(src, "{}[]()=,;", true)}
 	root := p.parseDoc()
 	m := &ternMesh{}
 	var walk func(pr *usdPrim, parent ternMat4, depth int)

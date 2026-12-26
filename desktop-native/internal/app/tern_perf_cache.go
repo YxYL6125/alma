@@ -82,29 +82,6 @@ func (c *ternLRU[K, V]) put(k K, v V) {
 	}
 }
 
-// remove drops k from the cache without calling onEvict.
-func (c *ternLRU[K, V]) remove(k K) {
-	if c == nil {
-		return
-	}
-	i, ok := c.m[k]
-	if !ok {
-		return
-	}
-	e := &c.ent[i]
-	if e.prev >= 0 {
-		c.ent[e.prev].next = e.next
-	} else {
-		c.head = e.next
-	}
-	if e.next >= 0 {
-		c.ent[e.next].prev = e.prev
-	} else {
-		c.tail = e.prev
-	}
-	c.release(i)
-}
-
 // clear drops every entry, calling onEvict for each.
 func (c *ternLRU[K, V]) clear() {
 	if c == nil {

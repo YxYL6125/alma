@@ -6,12 +6,10 @@ package app
 
 import (
 	"fmt"
-	"hash/fnv"
 	"html"
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -2057,32 +2055,22 @@ func ternTikzRender(src string) (string, bool) {
 	return svg, svg != ""
 }
 
-var ternSVGCache = struct {
-	sync.Mutex
-	m   map[uint64]*ui.SVG
-	seq []uint64
-}{m: map[uint64]*ui.SVG{}}
+type ternSVGCacheVal struct {
+	svg *ui.SVG
+	ok  bool
+}
+
+var ternSVGCache = newTernSourceCache[string, ternSVGCacheVal](64)
 
 func ternCachedSVG(src string) (*ui.SVG, bool) {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte(src))
-	key := h.Sum64()
-	ternSVGCache.Lock()
-	defer ternSVGCache.Unlock()
-	if svg := ternSVGCache.m[key]; svg != nil {
-		return svg, true
-	}
-	svg, err := ui.ParseSVG([]byte(src))
-	if err != nil {
-		return nil, false
-	}
-	if len(ternSVGCache.seq) >= 64 {
-		delete(ternSVGCache.m, ternSVGCache.seq[0])
-		ternSVGCache.seq = ternSVGCache.seq[1:]
-	}
-	ternSVGCache.m[key] = svg
-	ternSVGCache.seq = append(ternSVGCache.seq, key)
-	return svg, true
+	v := ternSVGCache.cached(src, func() ternSVGCacheVal {
+		svg, err := ui.ParseSVG([]byte(src))
+		if err != nil {
+			return ternSVGCacheVal{}
+		}
+		return ternSVGCacheVal{svg: svg, ok: true}
+	})
+	return v.svg, v.ok
 }
 
 func ternLooksLikeMath(code string) bool {
@@ -2139,13 +2127,12 @@ func (a *App) ternTikzBlock(p *theme.Palette, size float32, fg, muted ui.Color, 
 			}
 			head := ternFigureHeaderTagged(c, p, title, "Vector")
 			head.Children(func() {
-				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.source)
-				if prev && st.source {
-					st.source = false
-					c.Invalidate()
+				active := 0
+				if st.source {
+					active = 1
 				}
-				if src && !st.source {
-					st.source = true
+				if clicked := ternSegmented(c, p, []string{"Preview", "Source"}, active); clicked >= 0 && clicked != active {
+					st.source = clicked == 1
 					c.Invalidate()
 				}
 				if ternCopyButton(c, p, ternCopied(c, st)) {

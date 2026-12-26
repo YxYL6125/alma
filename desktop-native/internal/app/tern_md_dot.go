@@ -582,13 +582,12 @@ func (a *App) ternDotBlock(p *theme.Palette, fallback func(c *ui.Context, b *mar
 		box.Children(func() {
 			head := ternFigureHeaderTagged(c, p, "Graphviz", "DOT")
 			head.Children(func() {
-				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.source)
-				if prev && st.source {
-					st.source = false
-					c.Invalidate()
+				active := 0
+				if st.source {
+					active = 1
 				}
-				if src && !st.source {
-					st.source = true
+				if clicked := ternSegmented(c, p, []string{"Preview", "Source"}, active); clicked >= 0 && clicked != active {
+					st.source = clicked == 1
 					c.Invalidate()
 				}
 				if ternCopyButton(c, p, ternCopied(c, st)) {

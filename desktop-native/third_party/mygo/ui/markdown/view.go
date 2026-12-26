@@ -264,9 +264,6 @@ type viewState struct {
 	// first block's offset.
 	dirTabs map[int]int
 	dirTree map[int]bool
-	// paraSkip drops this many leading runes from the next paragraph
-	// built, as a step's status marker.
-	paraSkip int
 	// linkCommit tells the link being built is a commit chip.
 	linkCommit bool
 	// codeCopied notes when each copyable code span was last clicked.
@@ -302,7 +299,6 @@ type paraCache struct {
 	kind       parser.Kind
 	rev        uint32
 	base       spanStyle
-	skip       int
 	ok         bool
 	p          para
 	// prefixed is the list marker and the first spans of the paragraph,
@@ -781,12 +777,10 @@ func (st *viewState) para(i int, base spanStyle) *para {
 	pc := &st.paras[i]
 	fade := st.paraFade(b)
 	fading := fade != nil && fade(max(b.End-1, b.Start)) < 1
-	skip := st.paraSkip
-	st.paraSkip = 0
-	if pc.ok && pc.start == b.Start && pc.end == b.End && pc.kind == b.Kind && pc.rev == b.Revision() && pc.base == base && pc.skip == skip && !pc.p.fading && !fading && !b.Healed() {
+	if pc.ok && pc.start == b.Start && pc.end == b.End && pc.kind == b.Kind && pc.rev == b.Revision() && pc.base == base && !pc.p.fading && !fading && !b.Healed() {
 		return &pc.p
 	}
-	pc.start, pc.end, pc.kind, pc.rev, pc.base, pc.skip, pc.ok = b.Start, b.End, b.Kind, b.Revision(), base, skip, true
+	pc.start, pc.end, pc.kind, pc.rev, pc.base, pc.ok = b.Start, b.End, b.Kind, b.Revision(), base, true
 	sb := &st.sb
 	sb.block = i
 	sb.fade = fade
@@ -803,9 +797,6 @@ func (st *viewState) para(i int, base spanStyle) *para {
 	sb.image = st.o.InlineImage
 	sb.emoji = st.o.InlineEmoji
 	sb.build(&pc.p, base)
-	if skip > 0 {
-		trimParaPrefix(&pc.p, skip)
-	}
 	return &pc.p
 }
 

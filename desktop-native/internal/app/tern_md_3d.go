@@ -265,13 +265,12 @@ func (a *App) tern3DBlock(p *theme.Palette, lang string, fallback func(c *ui.Con
 			stats := strconv.Itoa(len(m.verts)) + "v · " + strconv.Itoa(len(m.faces)) + "f"
 			head := ternFigureHeaderTagged(c, p, strings.ToUpper(lang)+" model", stats)
 			head.Children(func() {
-				prev, src := ternSegSwitch(c, p, "Preview", "Source", st.fig.source)
-				if prev && st.fig.source {
-					st.fig.source = false
-					c.Invalidate()
+				active := 0
+				if st.fig.source {
+					active = 1
 				}
-				if src && !st.fig.source {
-					st.fig.source = true
+				if clicked := ternSegmented(c, p, []string{"Preview", "Source"}, active); clicked >= 0 && clicked != active {
+					st.fig.source = clicked == 1
 					c.Invalidate()
 				}
 				if ternCopyButton(c, p, ternCopied(c, &st.fig)) {

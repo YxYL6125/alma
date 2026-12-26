@@ -8,7 +8,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown/parser"
@@ -17,7 +16,6 @@ import (
 var (
 	directiveFileIcon   = lucideIcon(`<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`)
 	directiveFolderIcon = lucideIcon(`<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`)
-	directiveCommitIcon = lucideIcon(`<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>`)
 )
 
 type directivePane struct {
@@ -675,62 +673,4 @@ func (st *viewState) directiveTreeNode(c *ui.Context, item int, base spanStyle) 
 			})
 		}
 	})
-}
-
-// trimParaPrefix drops n leading runes from a built paragraph, keeping
-// the source marks of what remains so copying still maps to the source.
-func trimParaPrefix(p *para, n int) {
-	if n <= 0 || p.runes <= 0 {
-		return
-	}
-	if n >= p.runes {
-		p.pieces = p.pieces[:0]
-		p.marks = p.marks[:0]
-		p.objects = p.objects[:0]
-		p.runes = 0
-		p.text, p.textOK, p.label, p.labelOK = "", false, "", false
-		return
-	}
-	pieces := make([]piece, 0, len(p.pieces))
-	left := n
-	for _, pc := range p.pieces {
-		out := pc
-		out.spans = make([]ui.Span, 0, len(pc.spans))
-		for _, sp := range pc.spans {
-			if left <= 0 {
-				out.spans = append(out.spans, sp)
-				continue
-			}
-			c := utf8.RuneCountInString(sp.Text)
-			if c <= left {
-				left -= c
-				continue
-			}
-			sp.Text = string([]rune(sp.Text)[left:])
-			left = 0
-			out.spans = append(out.spans, sp)
-		}
-		if len(out.spans) > 0 {
-			pieces = append(pieces, out)
-		}
-	}
-	p.pieces = pieces
-	marks := make([]runMark, 0, len(p.marks))
-	for _, m := range p.marks {
-		if m.rune >= n {
-			m.rune -= n
-			marks = append(marks, m)
-		}
-	}
-	p.marks = marks
-	objects := make([]mathObject, 0, len(p.objects))
-	for _, o := range p.objects {
-		if o.rune >= n {
-			o.rune -= n
-			objects = append(objects, o)
-		}
-	}
-	p.objects = objects
-	p.runes -= n
-	p.text, p.textOK, p.label, p.labelOK = "", false, "", false
 }

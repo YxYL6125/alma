@@ -105,13 +105,8 @@ func ternFigureFrame(c *ui.Context, p *theme.Palette) ui.Element {
 	return el
 }
 
-// ternFigureHeader is the quiet 34px cmdk-inspired bar over a figure card:
-// subtle wash, crisp medium-weight title and hairline rule.
-func ternFigureHeader(c *ui.Context, p *theme.Palette, title string) ui.Element {
-	return ternFigureHeaderTagged(c, p, title, "")
-}
-
-// ternFigureHeaderTagged adds a quiet micro-tag pill next to the title.
+// ternFigureHeaderTagged is the quiet 34px bar over a figure card with an
+// optional micro-tag pill next to the title.
 func ternFigureHeaderTagged(c *ui.Context, p *theme.Palette, title, tag string) ui.Element {
 	wash := p.Muted.Alpha(0.36)
 	if p.Dark {
@@ -177,22 +172,6 @@ func ternSegmented(c *ui.Context, p *theme.Palette, labels []string, active int)
 	return clicked
 }
 
-// ternSegSwitch is the two-way form of ternSegmented. Returns
-// (leftClicked, rightClicked).
-func ternSegSwitch(c *ui.Context, p *theme.Palette, leftLabel, rightLabel string, rightActive bool) (bool, bool) {
-	active := 0
-	if rightActive {
-		active = 1
-	}
-	switch ternSegmented(c, p, []string{leftLabel, rightLabel}, active) {
-	case 0:
-		return true, false
-	case 1:
-		return false, true
-	}
-	return false, false
-}
-
 // ternCopyButton is a compact icon button that morphs into a Sonner-style
 // emerald micro-pill ("Copied") for 2s after copying, while keeping the
 // accessible "Copy" label intact.
@@ -211,18 +190,12 @@ func ternCopyButton(c *ui.Context, p *theme.Palette, copied bool) bool {
 	return ternHeaderButton(c, p, ternIcCopy, "Copy", false, false)
 }
 
-// ternHeaderButton is a quiet 22px icon or compact label button with a
-// smooth hover wash.
+// ternHeaderButton is a quiet 22px icon button with a smooth hover wash.
 func ternHeaderButton(c *ui.Context, p *theme.Palette, icon *ui.SVG, label string, active, disabled bool) bool {
 	b := ui.ButtonBase(c).Label(label).Tooltip(label).Disabled(disabled).
-		AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
+		Size(22, 22).Radius(radiusSm).AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
 	if !disabled {
 		b.Cursor(ui.CursorPointer)
-	}
-	if icon != nil {
-		b.Size(22, 22).Radius(radiusSm)
-	} else {
-		b.Padding(2.5, 7).Radius(radiusSm).Gap(3.5)
 	}
 	fg := p.MutedForeground
 	if active || b.Hovered() && !disabled {
@@ -239,11 +212,7 @@ func ternHeaderButton(c *ui.Context, p *theme.Palette, icon *ui.SVG, label strin
 	b.Transition(colorFade(hoverDuration))
 	fg = fadeColor(b, fgKey{}, fg, hoverDuration)
 	b.Children(func() {
-		if icon != nil {
-			ui.Icon(c, icon).Size(12, 12).TextColor(fg)
-			return
-		}
-		ui.Text(c, label).FontSize(11).FontWeight(500).TextColor(fg).Unselectable()
+		ui.Icon(c, icon).Size(12, 12).TextColor(fg)
 	})
 	return b.Clicked() && !disabled
 }

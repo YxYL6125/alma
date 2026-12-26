@@ -432,13 +432,12 @@ func (a *App) ternDiffBlock(p *theme.Palette, fallback func(c *ui.Context, b *ma
 						}
 						ui.Spacer(c)
 						if !b.Open {
-							uni, spl := ternSegSwitch(c, p, "Unified", "Split", !unified)
-							if uni && !unified {
-								st.unified[idx] = true
-								c.Invalidate()
+							active := 0
+							if !unified {
+								active = 1
 							}
-							if spl && unified {
-								st.unified[idx] = false
+							if clicked := ternSegmented(c, p, []string{"Unified", "Split"}, active); clicked >= 0 && clicked != active {
+								st.unified[idx] = clicked == 0
 								c.Invalidate()
 							}
 						}

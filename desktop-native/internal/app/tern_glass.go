@@ -88,8 +88,6 @@ func glassNum(v any) (float64, bool) {
 	return f, true
 }
 
-func glassClamp(f, lo, hi float64) float64 { return math.Min(math.Max(f, lo), hi) }
-
 // parseWindowAppearance reads the window appearance from a settings tree
 // at the boundary: missing keys, wrong types, NaN, infinities and
 // out-of-range values all fall back or clamp safely.
@@ -109,16 +107,16 @@ func parseWindowAppearance(tree map[string]any) WindowAppearance {
 		}
 	}
 	if v, ok := glassNum(uiTree["windowOpacity"]); ok {
-		cfg.Opacity = float32(glassClamp(v, 0, 100) / 100)
+		cfg.Opacity = float32(min(max(v, 0), 100) / 100)
 	}
 	if v, ok := glassNum(uiTree["paneOpacity"]); ok {
-		cfg.PaneOpacity = float32(glassClamp(v, 0, 100) / 100)
+		cfg.PaneOpacity = float32(min(max(v, 0), 100) / 100)
 	}
 	if v, ok := glassNum(uiTree["windowBlur"]); ok {
-		cfg.Blur = int(math.Round(glassClamp(v, 0, 100)))
+		cfg.Blur = int(math.Round(min(max(v, 0), 100)))
 	}
 	if v, ok := glassNum(uiTree["glassFrost"]); ok {
-		cfg.Frost = float32(glassClamp(v, 0, 100) / 100)
+		cfg.Frost = float32(min(max(v, 0), 100) / 100)
 	}
 	return cfg
 }
@@ -135,8 +133,8 @@ func glassSurfaceAlphas(cfg WindowAppearance, dark bool) (sidebarA, paneA float3
 	if cfg.Material == WindowMaterialSolid || cfg.Material == "" {
 		return 1, 1
 	}
-	op := glassClamp(float64(cfg.Opacity), 0, 1)
-	pn := glassClamp(float64(cfg.PaneOpacity), 0, 1)
+	op := min(max(float64(cfg.Opacity), 0), 1)
+	pn := min(max(float64(cfg.PaneOpacity), 0), 1)
 	lift := func(a float64) float32 {
 		if dark {
 			return float32(a)
