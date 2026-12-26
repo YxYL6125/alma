@@ -1188,9 +1188,9 @@ func (w *window) IsFullScreen() bool { return w.hasStyle(styleFullScreen) }
 func (w *window) Center()            { send(w.win, "center") }
 
 func (w *window) SetBackgroundColor(c platform.Color) {
-	if w.blurRadius > 0 && w.effect == 0 && w.popover == 0 {
-		// Keep the near-clear backing the blur needs; remember the color
-		// for when the blur is turned off.
+	if (w.blurRadius > 0 || w.effect != 0) && w.popover == 0 {
+		// Keep the translucent backing the blur or material needs; remember
+		// the color for when the window returns to solid.
 		w.opts.BackgroundColor = &c
 		return
 	}

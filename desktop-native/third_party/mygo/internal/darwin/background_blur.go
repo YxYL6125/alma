@@ -80,10 +80,26 @@ func (w *window) SetBackgroundBlur(radius int) {
 	w.applyBlurBacking()
 }
 
+// clearContentBacking drops any solid color roundContent placed on the
+// content view's layer so a live switch to background blur or vibrancy
+// shows the desktop through rather than compositing over the old backing.
+func (w *window) clearContentBacking() {
+	if w.view == 0 {
+		return
+	}
+	w.systemBacking = false
+	if layer := send(w.view, "layer"); layer != 0 {
+		withPool(func() {
+			send(layer, "setBackgroundColor:", uintptr(send(send(class("NSColor"), "clearColor"), "CGColor")))
+		})
+	}
+}
+
 // applyBlurBacking keeps the window's own backing in step with its blur
 // and material: non-opaque with a near-clear color while a background blur
-// is on and no effect view shows, opaque again once the blur is off and
-// nothing else asks for a see-through window.
+// is on and no effect view shows, clear content layer while either blur or
+// an effect view is active, and restored to the solid backing once both are
+// off and nothing else asks for a see-through window.
 func (w *window) applyBlurBacking() {
 	if w.closed || w.win == 0 {
 		return
@@ -96,6 +112,7 @@ func (w *window) applyBlurBacking() {
 	case w.blurRadius > 0 && w.effect == 0:
 		// Near-clear rather than fully clear, as Tern does: an opaque=false
 		// window with a clear color lets WindowServer round the blur.
+		w.clearContentBacking()
 		send(w.win, "setOpaque:", 0)
 		withPool(func() {
 			if msgColorWhiteAl == nil {
@@ -104,10 +121,33 @@ func (w *window) applyBlurBacking() {
 			c := msgColorWhiteAl(class("NSColor"), sel("colorWithWhite:alpha:"), 1.0, 0.001)
 			send(w.win, "setBackgroundColor:", uintptr(c))
 		})
-	case w.blurRadius == 0 && w.effect == 0 && !w.opts.Transparent && !w.square && w.radius == 0:
-		// Back to solid. A rounded window (radius > 0, or square corners
-		// later) keeps its clear window with the content view's layer
-		// color, which roundContent set up.
+	case w.effect != 0:
+		w.clearContentBacking()
+		send(w.win, "setOpaque:", 0)
+		withPool(func() {
+			send(w.win, "setBackgroundColor:", uintptr(send(class("NSColor"), "clearColor")))
+		})
+	case w.blurRadius == 0 && w.effect == 0 && !w.opts.Transparent:
+		if w.radius > 0 {
+			// Rounded windows keep a clear NSWindow and paint their solid
+			// color on the masked content layer (roundContent).
+			send(w.win, "setOpaque:", 0)
+			withPool(func() {
+				send(w.win, "setBackgroundColor:", uintptr(send(class("NSColor"), "clearColor")))
+				if w.opts.BackgroundColor != nil {
+					w.systemBacking = false
+					send(send(w.view, "layer"), "setBackgroundColor:", uintptr(send(nsColor(*w.opts.BackgroundColor), "CGColor")))
+					return
+				}
+				w.systemBacking = true
+				w.fillSystemBacking()
+			})
+			return
+		}
+		if w.square {
+			return
+		}
+		// Back to solid on an unrounded window.
 		send(w.win, "setOpaque:", 1)
 		withPool(func() {
 			if w.opts.BackgroundColor != nil {
