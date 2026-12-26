@@ -41,9 +41,9 @@ func (a *App) msgMdExtras(p *theme.Palette, s *msgUIState) {
 	code["vega-lite"] = code["chart"]
 	code["dot"] = a.ternDotBlock(p, code["dot"])
 	code["graphviz"] = code["dot"]
-	code["obj"] = a.tern3DBlock(p, "obj", code["obj"])
-	code["stl"] = a.tern3DBlock(p, "stl", code["stl"])
-	code["ply"] = a.tern3DBlock(p, "ply", code["ply"])
+	for _, l := range []string{"obj", "stl", "ply", "gltf", "glb", "wrl", "vrml", "x3dv", "usda", "usd"} {
+		code[l] = a.tern3DBlock(p, l, code[l])
+	}
 	mathBlock := ternMathFenceBlock(textBody, p.Foreground, p.MutedForeground, a.uiCodeFont())
 	code["math"] = mathBlock
 	code["tikz"] = a.ternTikzBlock(p, textBody, p.Foreground, p.MutedForeground, a.uiCodeFont(), false, code["tikz"])

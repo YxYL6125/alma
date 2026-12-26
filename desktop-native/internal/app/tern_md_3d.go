@@ -40,6 +40,12 @@ func ternParseMesh(lang, src string) (*ternMesh, bool) {
 		m, ok = ternParseSTL(src)
 	case "ply":
 		m, ok = ternParsePLY(src)
+	case "gltf", "glb":
+		m, ok = ternParseGLTF(src)
+	case "wrl", "vrml", "x3dv":
+		m, ok = ternParseVRML(src)
+	case "usda", "usd":
+		m, ok = ternParseUSD(src)
 	default:
 		return nil, false
 	}
