@@ -1,8 +1,7 @@
 package markdown
 
-// Tern's :::directive blocks: callouts, folds, tabs, columns, cards,
-// steppers, stat tiles and file trees, drawn with the surrounding
-// Markdown theme.
+// Directive blocks: folds, tabs, columns, cards, stat tiles and file
+// trees, drawn with the surrounding Markdown theme.
 
 import (
 	"math"
@@ -19,47 +18,7 @@ var (
 	directiveFileIcon   = lucideIcon(`<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>`)
 	directiveFolderIcon = lucideIcon(`<path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/>`)
 	directiveCommitIcon = lucideIcon(`<circle cx="12" cy="12" r="3"/><path d="M3 12h6"/><path d="M15 12h6"/>`)
-	directiveStarIcon   = lucideIcon(`<path d="m12 3 2.7 5.5 6 .9-4.4 4.2 1 6L12 16.8 6.7 19.6l1-6L3.3 9.4l6-.9z"/>`)
 )
-
-var directiveCalloutTitles = map[string]string{
-	"note": "Note", "tip": "Tip", "important": "Important",
-	"warning": "Warning", "caution": "Caution", "insight": "Insight",
-}
-
-func directiveTone(th *Theme, kind string) Color {
-	switch kind {
-	case "tip":
-		return th.Alert[1]
-	case "important":
-		return th.Alert[2]
-	case "warning":
-		return th.Alert[3]
-	case "caution":
-		return th.Alert[4]
-	case "insight":
-		return th.Alert[0].Mix(th.Alert[1], 0.55)
-	default:
-		return th.Alert[0]
-	}
-}
-
-func directiveCalloutIcon(kind string) *ui.SVG {
-	switch kind {
-	case "tip":
-		return alertIcons[1]
-	case "important":
-		return alertIcons[2]
-	case "warning":
-		return alertIcons[3]
-	case "caution":
-		return alertIcons[4]
-	case "insight":
-		return directiveStarIcon
-	default:
-		return alertIcons[0]
-	}
-}
 
 type directivePane struct {
 	block  int
@@ -204,8 +163,6 @@ func (st *viewState) directiveBlock(c *ui.Context, i int, base spanStyle) ui.Ele
 	switch b.Directive {
 	case "cards", "tabs", "columns", "card", "tab", "column":
 		return st.directiveGroupBlock(c, i, i, base)
-	case "steps":
-		return st.directiveSteps(c, i, base)
 	case "stats":
 		return st.directiveStats(c, i, base)
 	case "tree":
@@ -213,7 +170,7 @@ func (st *viewState) directiveBlock(c *ui.Context, i int, base spanStyle) ui.Ele
 	case "details":
 		return st.directiveDetails(c, i, base)
 	default:
-		return st.directiveCallout(c, i, b, base)
+		return st.directiveBlocks(c, st.directiveChildren(i), base)
 	}
 }
 
@@ -380,176 +337,6 @@ func (st *viewState) directiveDetails(c *ui.Context, i int, base spanStyle) ui.E
 			BorderWidth(1, 0, 0, 0).BorderColor(th.CodeBlockBorder.Alpha(0.85)).Children(func() {
 			st.directiveBlocks(c, st.directiveChildren(i), base)
 		})
-	})
-}
-
-func (st *viewState) directiveCallout(c *ui.Context, i int, b *parser.Block, base spanStyle) ui.Element {
-	th := &st.th
-	kind := b.Directive
-	tone := directiveTone(th, kind)
-	title := b.Title
-	defaultLabel := directiveCalloutTitles[kind]
-	if defaultLabel == "" {
-		defaultLabel = "Note"
-	}
-	if title == "" {
-		title = defaultLabel
-	}
-	fillAlpha := float32(0.06)
-	if c.Theme().Dark {
-		fillAlpha = 0.095
-	}
-	// Sonner-inspired translucent card with a circular icon badge and no side stripe.
-	box := ui.Row(c).AlignSelf(ui.Stretch).MinWidth(0).AlignItems(ui.Start).Gap(th.em(0.8)).
-		Padding(th.em(0.82), th.em(1.0)).Radius(14).
-		Background(tone.Alpha(fillAlpha)).Border(1, th.CodeBlockBorder.Mix(tone, 0.28)).TextColor(th.Text)
-	return box.Children(func() {
-		badge := ui.Box(c).Size(28, 28).Radius(14).Background(tone.Alpha(0.15)).Border(1, tone.Alpha(0.28)).
-			AlignItems(ui.Center).Justify(ui.Center).Shrink(0)
-		badge.Children(func() {
-			size := th.em(0.95)
-			ui.Icon(c, directiveCalloutIcon(kind)).Size(size, size).TextColor(tone)
-		})
-		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(th.em(0.32)).Children(func() {
-			txt := ui.Text(c, title).FontSize(th.FontSize).FontWeight(th.StrongWeight).TextColor(th.Text)
-			st.note(txt.ID(), i, -1)
-			if len(st.directiveChildren(i)) > 0 {
-				ui.Column(c).MinWidth(0).Children(func() {
-					st.directiveBlocks(c, st.directiveChildren(i), base)
-				})
-			}
-		})
-	})
-}
-
-func (st *viewState) directiveItemBlocks(c *ui.Context, item int, base spanStyle, skip int) {
-	d := st.doc
-	th := &st.th
-	col := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Gap(th.em(0.25))
-	col.Children(func() {
-		first := true
-		for j := item + 1; j < d.Block(item).Next; j = d.Block(j).Next {
-			if d.Block(j).Kind == parser.FootnoteDefinition {
-				continue
-			}
-			if first && d.Block(j).Kind == parser.Paragraph && skip > 0 {
-				st.paraSkip = skip
-			}
-			ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Children(func() {
-				st.blockRange(c, j, d.Block(j).Next, false, false, base)
-			})
-			st.paraSkip = 0
-			first = false
-		}
-	})
-}
-
-func directiveStepStatus(d *parser.Document, item int) (string, int) {
-	b := d.Block(item)
-	switch b.Task {
-	case parser.Checked:
-		return "done", 0
-	case parser.Unchecked:
-		return "pending", 0
-	}
-	first := -1
-	for j := item + 1; j < b.Next; j = d.Block(j).Next {
-		if d.Block(j).Kind == parser.Paragraph {
-			first = j
-			break
-		}
-	}
-	if first < 0 {
-		return "pending", 0
-	}
-	text := strings.TrimLeft(parser.PlainText(d.Inlines(first)), " \t")
-	markers := []struct{ prefix, status string }{
-		{"[x]", "done"}, {"[X]", "done"}, {"[!]", "failed"},
-		{"✓", "done"}, {"✔", "done"}, {"✗", "failed"}, {"✘", "failed"}, {"○", "pending"},
-	}
-	for _, m := range markers {
-		if !strings.HasPrefix(text, m.prefix) {
-			continue
-		}
-		skip := utf8.RuneCountInString(m.prefix)
-		for _, r := range text[len(m.prefix):] {
-			if r != ' ' && r != '\t' {
-				break
-			}
-			skip++
-		}
-		return m.status, skip
-	}
-	return "pending", 0
-}
-
-func directiveStepTone(th *Theme, status string) Color {
-	switch status {
-	case "done":
-		return th.Alert[1]
-	case "failed":
-		return th.Alert[4]
-	default:
-		return th.Muted
-	}
-}
-
-func (st *viewState) directiveSteps(c *ui.Context, i int, base spanStyle) ui.Element {
-	d := st.doc
-	th := &st.th
-	wrap := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Gap(th.em(0.5))
-	return wrap.Children(func() {
-		n := 0
-		for j := i + 1; j < d.Block(i).Next; j = d.Block(j).Next {
-			b := d.Block(j)
-			if b.Kind != parser.List {
-				ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0).Children(func() {
-					st.blockRange(c, j, d.Block(j).Next, false, false, base)
-				})
-				continue
-			}
-			var items []int
-			for k := j + 1; k < d.Block(j).Next; k = d.Block(k).Next {
-				items = append(items, k)
-			}
-			list := ui.Column(c).AlignSelf(ui.Stretch).MinWidth(0)
-			list.Children(func() {
-				for idx, item := range items {
-					n++
-					status, skip := directiveStepStatus(d, item)
-					tone := directiveStepTone(th, status)
-					row := ui.Row(c).AlignItems(ui.Stretch).Gap(th.em(0.85)).AlignSelf(ui.Stretch).MinWidth(0)
-					row.Children(func() {
-						badgeCol := ui.Column(c).Width(24).Shrink(0).AlignItems(ui.Center)
-						badgeCol.Children(func() {
-							slotBg := th.CodeBlockBackground
-							slotBorder := th.CodeBlockBorder
-							if status == "done" || status == "failed" {
-								slotBg = tone.Alpha(0.14)
-								slotBorder = tone.Alpha(0.45)
-							}
-							badge := ui.Box(c).Size(24, 24).Radius(7).Background(slotBg).Border(1, slotBorder).
-								AlignItems(ui.Center).Justify(ui.Center)
-							badge.Children(func() {
-								ui.Text(c, strconv.Itoa(n)).FontSize(11).FontWeight(600).TextColor(tone).FontFeatures("tnum").Unselectable()
-							})
-							if idx < len(items)-1 {
-								railCol := th.Rule
-								if status == "done" {
-									railCol = tone.Alpha(0.40)
-								}
-								ui.Box(c).Width(2).Grow(1).MinHeight(10).Radius(1).Background(railCol).Margin(3, 0, 3, 0)
-							}
-						})
-						body := ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Padding(2, 0, 0, 0)
-						if idx < len(items)-1 {
-							body.Padding(2, 0, th.em(0.95), 0)
-						}
-						body.Children(func() { st.directiveItemBlocks(c, item, base, skip) })
-					})
-				}
-			})
-		}
 	})
 }
 

@@ -105,9 +105,9 @@ func TestDirectiveSiblingTabsAndHTMLCopy(t *testing.T) {
 		t.Fatalf("sibling tab state lost: %q", tt.Texts())
 	}
 
-	d := parser.Parse(":::warning Title\nbody\n:::\n")
+	d := parser.Parse(":::details Title\nbody\n:::\n")
 	html := d.HTML()
-	for _, want := range []string{`data-directive="warning"`, "Title", "body"} {
+	for _, want := range []string{`data-directive="details"`, "Title", "body"} {
 		if !strings.Contains(html, want) {
 			t.Fatalf("HTML copy missing %q: %s", want, html)
 		}
@@ -186,85 +186,6 @@ func TestDirectiveDetailsToggleAndCopy(t *testing.T) {
 	}
 }
 
-func TestDirectiveStepsNumberingStatusAndCopy(t *testing.T) {
-	src := ":::steps\n- ✓ Build\n- ✗ Test\n- ○ Deploy\n- [x] Done task\n- [!] Failed task\n:::\n"
-	tt := directiveView(t, &src, 700, 600)
-	for i := 1; i <= 5; i++ {
-		if !tt.HasText(string(rune('0' + i))) {
-			t.Fatalf("step number %d missing: %q", i, tt.Texts())
-		}
-	}
-	for _, marker := range []string{"✓", "✗", "○", "[x]", "[!]"} {
-		for _, text := range tt.Texts() {
-			if strings.Contains(text, marker) {
-				t.Fatalf("marker %q shown in %q", marker, text)
-			}
-		}
-	}
-	for _, want := range []string{"Build", "Test", "Deploy", "Done task", "Failed task"} {
-		if !tt.HasText(want) {
-			t.Fatalf("step body %q missing: %q", want, tt.Texts())
-		}
-	}
-
-	d := parser.Parse(src)
-	list := 2
-	if d.Block(list).Kind != parser.List {
-		t.Fatalf("block 2 = %v", d.Block(list).Kind)
-	}
-	wantStatus := []string{"done", "failed", "pending", "done", "failed"}
-	k := 0
-	for item := list + 1; item < d.Block(list).Next; item = d.Block(item).Next {
-		status, _ := directiveStepStatus(d, item)
-		if status != wantStatus[k] {
-			t.Fatalf("step %d status = %q, want %q", k+1, status, wantStatus[k])
-		}
-		k++
-	}
-	light := DefaultTheme(ui.LightTheme())
-	dark := DefaultTheme(ui.DarkTheme())
-	if got := directiveStepTone(light, "done"); got != light.Alert[1] {
-		t.Fatalf("light done tone = %v", got)
-	}
-	if got := directiveStepTone(dark, "failed"); got != dark.Alert[4] {
-		t.Fatalf("dark failed tone = %v", got)
-	}
-	if got := directiveStepTone(light, "pending"); got != light.Muted {
-		t.Fatalf("pending tone = %v", got)
-	}
-
-	// Plain copy shows the stripped body; Markdown copy keeps the marker.
-	para := -1
-	for i := 1; i < d.Len(); i++ {
-		if d.Block(i).Kind == parser.Paragraph && strings.Contains(d.Lines(i), "Build") {
-			para = i
-		}
-	}
-	if para < 0 {
-		t.Fatal("step paragraph not found")
-	}
-	st := newState()
-	st.doc = d
-	st.elems = []elemInfo{{id: 9, block: para, line: -1}}
-	part := ui.SelectedText{ID: 9, Text: "Build", Start: 0, End: 5}
-	if got := st.copyText([]ui.SelectedText{part}); got != "Build" {
-		t.Fatalf("plain copy = %q", got)
-	}
-	if got := st.copyMarkdown([]ui.SelectedText{part}); !strings.Contains(got, "✓ Build") {
-		t.Fatalf("Markdown copy = %q, want the marker", got)
-	}
-}
-
-func TestDirectiveStepsContinueAcrossLists(t *testing.T) {
-	src := ":::steps\n- ✓ one\nmiddle note\n- ○ two\n:::\n"
-	tt := directiveView(t, &src, 700, 400)
-	for _, want := range []string{"1", "2", "one", "two", "middle note"} {
-		if !tt.HasText(want) {
-			t.Fatalf("missing %q in %q", want, tt.Texts())
-		}
-	}
-}
-
 func TestDirectiveStatsDeltaMathAndRender(t *testing.T) {
 	cases := []struct {
 		from, to string
@@ -310,16 +231,13 @@ func TestDirectiveStatsDeltaMathAndRender(t *testing.T) {
 	}
 }
 
-func TestDirectiveColumnsCallouts(t *testing.T) {
-	src := ":::columns\n:::column Left\none\n:::\n:::column Right\ntwo\n:::\n:::\n\n:::warning Careful\nbody\n:::\n\n:::tip\nhint\n:::\n"
+func TestDirectiveColumns(t *testing.T) {
+	src := ":::columns\n:::column Left\none\n:::\n:::column Right\ntwo\n:::\n:::\n"
 	tt := directiveView(t, &src, 900, 600)
-	for _, want := range []string{"Left", "Right", "one", "two", "Careful", "Tip"} {
+	for _, want := range []string{"Left", "Right", "one", "two"} {
 		if !tt.HasText(want) {
 			t.Fatalf("missing %q in %q", want, tt.Texts())
 		}
-	}
-	if tt.HasText("Warning") {
-		t.Fatalf("custom callout title should replace the kind label: %q", tt.Texts())
 	}
 	l, _ := tt.Find("Left")
 	r, _ := tt.Find("Right")

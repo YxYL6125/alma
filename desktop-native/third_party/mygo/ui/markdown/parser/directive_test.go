@@ -9,17 +9,6 @@ func TestDirectiveNamesAliasesAndTitles(t *testing.T) {
 	cases := []struct {
 		in, name, title string
 	}{
-		{":::note", "note", ""},
-		{":::info Read me", "note", "Read me"},
-		{"::: Tip[Use this] ", "tip", "Use this"},
-		{":::hint", "tip", ""},
-		{":::important", "important", ""},
-		{":::Warning  Breaking change ", "warning", "Breaking change"},
-		{":::warn", "warning", ""},
-		{":::caution", "caution", ""},
-		{":::danger", "caution", ""},
-		{":::error", "caution", ""},
-		{":::insight", "insight", ""},
 		{":::details More", "details", "More"},
 		{":::fold", "details", ""},
 		{":::tabs", "tabs", ""},
@@ -29,13 +18,11 @@ func TestDirectiveNamesAliasesAndTitles(t *testing.T) {
 		{":::cards", "cards", ""},
 		{":::grid", "cards", ""},
 		{":::card Card title", "card", "Card title"},
-		{":::steps", "steps", ""},
-		{":::timeline", "steps", ""},
 		{":::stats", "stats", ""},
 		{":::metrics", "stats", ""},
 		{":::tree", "tree", ""},
 		{"::::TABS", "tabs", ""},
-		{":::tip[]", "tip", ""},
+		{":::details[]", "details", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.in, func(t *testing.T) {
@@ -88,12 +75,12 @@ func TestDirectiveNestingAndColonMatching(t *testing.T) {
 
 	// A closer with no equal count closes the innermost directive with fewer
 	// colons; a closer equal to the outer one closes both.
-	src = ":::note\n::::warning\nbody\n:::::\n:::\n"
+	src = ":::details\n::::tabs\nbody\n:::::\n:::\n"
 	d = Parse(src)
-	if d.Len() < 2 || d.Block(1).Directive != "note" || d.Block(1).Open {
+	if d.Len() < 2 || d.Block(1).Directive != "details" || d.Block(1).Open {
 		t.Fatalf("outer directive: %+v", d.Block(1))
 	}
-	if d.Len() != 4 || d.Block(2).Directive != "warning" || d.Block(2).Open {
+	if d.Len() != 4 || d.Block(2).Directive != "tabs" || d.Block(2).Open {
 		t.Fatalf("inner directive: %+v", d.Block(2))
 	}
 }
@@ -101,10 +88,13 @@ func TestDirectiveNestingAndColonMatching(t *testing.T) {
 func TestDirectiveUnknownAndCodeIsolation(t *testing.T) {
 	for _, src := range []string{
 		":::spoiler\nhidden\n:::\n",
-		":::note:\nbody\n",
-		"::note\nbody\n",
-		"```md\n:::note\nbody\n:::\n```\n",
-		"    :::note\n    body\n",
+		":::note Title\nbody\n:::\n",
+		":::warning Title\nbody\n:::\n",
+		":::steps\n- one\n:::\n",
+		":::details:\nbody\n",
+		"::details\nbody\n",
+		"```md\n:::details\nbody\n:::\n```\n",
+		"    :::details\n    body\n",
 	} {
 		d := Parse(src)
 		for i := 1; i < d.Len(); i++ {
@@ -113,8 +103,8 @@ func TestDirectiveUnknownAndCodeIsolation(t *testing.T) {
 			}
 		}
 	}
-	d := Parse("```md\n:::note\nbody\n:::\n```\n")
-	if d.Block(1).Kind != CodeBlock || !strings.Contains(d.Lines(1), ":::note") {
+	d := Parse("```md\n:::details\nbody\n:::\n```\n")
+	if d.Block(1).Kind != CodeBlock || !strings.Contains(d.Lines(1), ":::details") {
 		t.Fatalf("fenced code = %+v %q", d.Block(1), d.Lines(1))
 	}
 }
@@ -122,14 +112,14 @@ func TestDirectiveUnknownAndCodeIsolation(t *testing.T) {
 func TestDirectiveStreaming(t *testing.T) {
 	d := New(Default)
 	d.SetStreaming(true)
-	src := ":::note Title\nhello\n:::\n\n:::cards\n:::card A\none\n:::\n:::\n"
+	src := ":::details Title\nhello\n:::\n\n:::cards\n:::card A\none\n:::\n:::\n"
 	for k := 0; k < len(src); k++ {
 		d.Append(src[k : k+1])
 		if d.Len() == 0 {
 			t.Fatal("empty document")
 		}
 	}
-	if d.Block(1).Kind != Directive || d.Block(1).Directive != "note" || d.Block(1).Title != "Title" || d.Block(1).Open {
+	if d.Block(1).Kind != Directive || d.Block(1).Directive != "details" || d.Block(1).Title != "Title" || d.Block(1).Open {
 		t.Fatalf("first directive = %+v", d.Block(1))
 	}
 	var cards int
@@ -146,11 +136,11 @@ func TestDirectiveStreaming(t *testing.T) {
 	}
 
 	inc := New(Default)
-	inc.Set(":::note\nhello\n")
+	inc.Set(":::details\nhello\n")
 	if inc.Block(1).Kind != Directive || !inc.Block(1).Open {
 		t.Fatalf("incremental open directive = %+v", inc.Block(1))
 	}
-	inc.Set(":::note\nhello\n:::\n")
+	inc.Set(":::details\nhello\n:::\n")
 	if inc.Block(1).Kind != Directive || inc.Block(1).Open {
 		t.Fatalf("incremental closed directive = %+v", inc.Block(1))
 	}

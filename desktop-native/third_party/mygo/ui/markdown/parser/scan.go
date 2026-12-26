@@ -132,18 +132,6 @@ func scanDirectiveCloser(ln string, i int) (int, bool) {
 // case-insensitively, to its canonical lower-case name.
 func canonicalDirectiveName(name string) (string, bool) {
 	switch strings.ToLower(name) {
-	case "note", "info":
-		return "note", true
-	case "tip", "hint":
-		return "tip", true
-	case "important":
-		return "important", true
-	case "warning", "warn":
-		return "warning", true
-	case "caution", "danger", "error":
-		return "caution", true
-	case "insight":
-		return "insight", true
 	case "details", "fold":
 		return "details", true
 	case "tabs":
@@ -158,8 +146,6 @@ func canonicalDirectiveName(name string) (string, bool) {
 		return "cards", true
 	case "card":
 		return "card", true
-	case "steps", "timeline":
-		return "steps", true
 	case "stats", "metrics":
 		return "stats", true
 	case "tree":
