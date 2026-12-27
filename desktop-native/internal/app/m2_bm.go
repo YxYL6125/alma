@@ -23,7 +23,6 @@ package app
 import (
 	"bytes"
 	"compress/gzip"
-	_ "embed"
 	"encoding/base64"
 	"io"
 	"sync"
@@ -31,9 +30,6 @@ import (
 
 	"github.com/dop251/goja"
 )
-
-//go:embed m2_bm.js.gz
-var m2BmBundle []byte
 
 // m2BmHighFidelity upgrades natively laid out diagrams to beautiful-mermaid's
 // SVG asynchronously. Off by default: native merParse is sub-millisecond and
@@ -236,7 +232,7 @@ func m2BmWorker(jobs chan *m2BmEntry) {
 	var fn goja.Callable
 	var vm *goja.Runtime
 	load := func() {
-		zr, err := gzip.NewReader(bytes.NewReader(m2BmBundle))
+		zr, err := gzip.NewReader(bytes.NewReader(m2BmBundle()))
 		if err != nil {
 			return
 		}

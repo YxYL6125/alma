@@ -10,8 +10,8 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// The UI thread's stall watch: once a second it asks the main thread to
-// run nothing; when that has not happened within uiStallAfter, the main
+// The UI thread's stall watch: once a second while the window builds, and
+// every uiStallCalm otherwise, it asks the main thread to run nothing; when that has not happened within uiStallAfter, the main
 // goroutine's stack goes to the log, so a "Not responding" window says
 // what held it (Discord: Sloan, whose window hung for 16 s at a time
 // while an agent wrote hundreds of files, with nothing in native.log to
@@ -19,6 +19,7 @@ import (
 
 var (
 	uiStallAfter   = 4 * time.Second
+	uiStallCalm    = 4 * time.Second
 	uiStallMaxLogs = 5
 	uiStallOnce    sync.Once
 )
@@ -32,8 +33,14 @@ func uiStallWatchStart() {
 
 func uiStallWatch() {
 	logged := 0
+	var built uint64
 	for logged < uiStallMaxLogs {
 		time.Sleep(time.Second)
+		if now := uiBuilds.Load(); now != built {
+			built = now
+		} else {
+			time.Sleep(uiStallCalm - time.Second) // a window at rest is left at rest
+		}
 		done := make(chan struct{})
 		start := time.Now()
 		go func() { mygo.RunOnMain(func() {}); close(done) }()

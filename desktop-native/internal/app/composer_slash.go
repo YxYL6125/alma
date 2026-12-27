@@ -1,7 +1,7 @@
 package app
 
 import (
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -11,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -29,8 +30,8 @@ var (
 	// against the text before the caret, so a "/" typed at a line's start
 	// or between words opens the picker too (Discord: sukkk); a CJK
 	// full-width space counts as the space before it.
-	cmpSlashTrigger = regexp.MustCompile(`(?:^|[\s\p{Z}])/(\S*)$`)
-	cmpSlashSpaces  = regexp.MustCompile(`\s{2,}`)
+	cmpSlashTrigger = lazyre.New(`(?:^|[\s\p{Z}])/(\S*)$`)
+	cmpSlashSpaces  = lazyre.New(`\s{2,}`)
 	cmpGray500      = ui.Hex("#6a7282")
 )
 
@@ -95,7 +96,9 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 		return s
 	}
 	if s.key != key || s.text != text {
-		s.dismissed = false
+		// Another query orders the rows anew: the row that was picked out
+		// can be another one now, and Enter would take that.
+		s.dismissed, s.sel, s.scroll = false, 0, true
 	}
 	s.key, s.text, s.sig, s.tkGen = key, text, a.cmp.listsAt, a.tk.slashGen
 	n := len(s.items)
@@ -153,7 +156,7 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 			s.items = append(s.items, cmpSlashItem{kind: cmpSlashBuiltIn, id: "compact", name: "compact", label: "/compact", desc: desc})
 		}
 		// ux34_side_chat.go: not in a side chat, which cannot start one
-		if sd := i18n.T("chat.sideChat.commandDescription", "Ask a side question with this thread's context, apart from it"); ux34Of(key) == nil && !ux34IsDraftKey(key) &&
+		if sd := i18n.T("chat.sideChat.commandDescription", "Ask a side question with this chat's context, apart from it"); ux34Of(key) == nil && !ux34IsDraftKey(key) &&
 			(search == "" || strings.Contains("side", lower) || strings.Contains("btw", lower) || strings.Contains(strings.ToLower(sd), lower)) {
 			s.items = append(s.items, cmpSlashItem{kind: cmpSlashBuiltIn, id: "side", name: "side", label: "/side", desc: sd})
 		}
@@ -172,6 +175,7 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 		(search == "" || strings.Contains("fast", lower) || strings.Contains(strings.ToLower(fd), lower)) {
 		s.items = append(s.items, cmpSlashItem{kind: cmpSlashBuiltIn, id: "fast", name: "fast", label: "/fast", desc: fd})
 	}
+	own := len(s.items)
 	s.items = a.tkSlashItems(s.items, key, search, lower)
 	skStart := len(s.items)
 	var skScore []int
@@ -198,11 +202,11 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 			ns := "prompts:" + n
 			body := strings.ToLower(pr.Content)
 			switch {
-			case strings.HasPrefix(n, bare) || strings.HasPrefix(ns, lower):
+			case strings.HasPrefix(n, bare):
 				sc = 0
-			case strings.Contains(n, bare) || strings.Contains(ns, lower):
+			case strings.Contains(n, bare):
 				sc = 1
-			case strings.Contains(body, lower) || strings.Contains(body, bare):
+			case strings.Contains(ns, lower) || strings.Contains(body, lower) || strings.Contains(body, bare):
 				sc = 2
 			default:
 				continue
@@ -212,6 +216,8 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 		score = append(score, sc)
 	}
 	sort.Stable(cmpSlashByScore{s.items[start:], score})
+	named := start + sort.SearchInts(score, 2)
+	cmpSlashPromptsLead(s.items[own:named], start-own, search)
 	if len(s.items) != n {
 		s.sel = 0
 	}
@@ -219,6 +225,31 @@ func (a *App) cmpSlashRefresh(key, text string) *cmpSlashState {
 		s.sel = 0
 	}
 	return s
+}
+
+// cmpSlashPromptsLead moves the prompts, items[start:], above the agent's
+// commands, the plugins' and the skills before them, which can be too many
+// to see past. One of those typed out in full stays first: Enter takes the
+// first row. The caller leaves out prompts matched only by their text or by
+// the word "prompts", for the same reason.
+func cmpSlashPromptsLead(items []cmpSlashItem, start int, search string) {
+	others, prompts := slices.Clone(items[:start]), slices.Clone(items[start:])
+	typed := func(it cmpSlashItem) bool {
+		// A plugin's name is its command's title, which nobody types.
+		return search != "" && (it.kind != cmpSlashPlugin && strings.EqualFold(it.name, search) || strings.EqualFold(it.label, "/"+search))
+	}
+	out := items[:0]
+	for _, it := range others {
+		if typed(it) {
+			out = append(out, it)
+		}
+	}
+	out = append(out, prompts...)
+	for _, it := range others {
+		if !typed(it) {
+			out = append(out, it)
+		}
+	}
 }
 
 type cmpSlashByScore struct {
@@ -305,7 +336,7 @@ func cmpSlashSplit(text string, caret int) (head, tail string) {
 
 // cmpSlotRe is a blank in a prompt's text to fill in when it is used:
 // "清理 {{branch name}} 分支".
-var cmpSlotRe = regexp.MustCompile(`\{\{[^{}\n]{1,80}\}\}`)
+var cmpSlotRe = lazyre.New(`\{\{[^{}\n]{1,80}\}\}`)
 
 // cmpPromptSlot selects the first {{blank}} of the prompt just picked into
 // text (it ends before rune at), so typing fills it in (Discord:

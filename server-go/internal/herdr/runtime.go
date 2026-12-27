@@ -33,6 +33,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/yetone/alma/server-go/internal/gitprefs"
 	"github.com/yetone/alma/server-go/internal/herdrtranscript"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 )
@@ -100,6 +101,9 @@ type RuntimeOptions struct {
 	// WorktreesDir is options.worktreesDir, Settings → Projects → "Worktree
 	// folder" on this computer ("" or nil: the script's ~/alma/worktrees).
 	WorktreesDir func() string
+	// GitPrefs is options.gitPrefs, the Git workflow settings a new worktree
+	// is made with (nil: none).
+	GitPrefs func() gitprefs.Prefs
 	// WriteReplies is options.writeReplies, the tool model writing the
 	// replies a finished turn suggests (replies.go; nil: none, and clients
 	// fall back to their own).
@@ -137,6 +141,9 @@ type Runtime struct {
 
 	panes paneIndex // PaneSession's lookup
 
+	// Accounts are the further logins of Claude Code and Codex.
+	Accounts *AgentAccounts
+
 	Hub         *HerdrHub
 	Use         *PaneUse
 	PhoneAlerts *PhoneAlertGate
@@ -170,10 +177,14 @@ type Runtime struct {
 	Recaps *Recaps
 	// Replies are the replies finished turns suggest (replies.go).
 	Replies *Replies
+	// ompPredicts is whether omp was last seen writing its own (replies_omp.go).
+	ompPredicts atomic.Bool
 	// Ongoing reads the chats' goals and loops (keep-going.ts); agyCrons
 	// is what agy's task panels last said (ongoing.go).
 	Ongoing  *herdrtranscript.OngoingScan
 	agyCrons agyCronScreens
+	// agyQueue is the messages waiting in agy's panes (agy_queue.go).
+	agyQueue agyQueues
 	// The screen streams open now, by pane (index.ts screenStreams), and
 	// the holds of terminal views that closed (parkedHolds). coreHold is
 	// herdr-core's client.hold (nil without herdr-core).
@@ -181,6 +192,10 @@ type Runtime struct {
 	screenStreams map[string]map[*ScreenStream]bool
 	parkedHolds   *ParkedHolds
 	coreHold      func(terminal string, cols, rows int) ScreenHold
+	coreWatch     func(terminal string, changed func()) screenWatch
+	// coreCLI is Herdr Core's command and the environment that points it at
+	// the core Alma talks to (machines.go); nil without Herdr Core.
+	coreCLI func() (bin string, env []string)
 	// lingering is the phones' holds whose sockets closed, by pane
 	// (LeaveGrace); holdAfter is time.AfterFunc's (nil: it).
 	lingering  map[string]*lingerEntry
@@ -197,6 +212,9 @@ type Runtime struct {
 	// AgentSetup is the agents being installed with Herdr Core (nil: none;
 	// the server gives it where there is Herdr Core).
 	AgentSetup *AgentSetup
+
+	// AgentUpdates is the agents' versions and their updates (nil: none).
+	AgentUpdates *AgentUpdates
 	// onboarding is an Onboard under way: a second one waits for it.
 	onboardMu  sync.Mutex
 	onboarding *setupCall
@@ -215,6 +233,12 @@ type Runtime struct {
 	restoreMu    sync.Mutex
 	restoreTried map[string]bool
 	restoring    bool
+
+	// pruneSleep's (runtime_sleep.go): when it last looked, and the sleeping
+	// chats whose tab it has seen.
+	pruneMu   sync.Mutex
+	prunedAt  float64
+	sleepSeen map[string]bool
 
 	o             RuntimeOptions
 	sharedDir     string
@@ -321,22 +345,37 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 		src := NewCoreSource(client, coreSourceOptions(r.o.Home, o.DataDir, runtime.GOOS))
 		core = CoreBackend{Client: client, Source: src}
 	}
+	shared := r.o.Getenv("ALMA_HERDR_SHARED_DIR")
+	if shared == "" {
+		shared = HerdrSharedDir(r.o.Home)
+	}
+	accountsFile := ""
+	if o.Session == "" {
+		accountsFile = filepath.Join(shared, "accounts.json")
+	}
+	r.Accounts = NewAgentAccounts(accountsFile, r.o.Home, r.o.Now)
 	r.hasCore = core != nil
 	r.Hub = NewHerdrHub(old, core, o.Hub)
 	var route RouteCore
 	if cb, ok := core.(CoreBackend); ok {
 		r.CoreSource = cb.Source
+		r.CoreSource.accounts = r.Accounts
 		route = cb.Source
 		r.CoreIds = NewHerdrCoreIds(cb.Client.Call, r.Hub.Redecorate)
 		r.coreHold = func(terminal string, cols, rows int) ScreenHold { return cb.Client.Hold(terminal, cols, rows, nil) }
+		r.coreWatch = func(terminal string, changed func()) screenWatch { return cb.Client.Watch(terminal, changed) }
+		r.coreCLI = func() (string, []string) {
+			exe, _ := os.Executable()
+			env := CoreEnv(os.Environ(), runtime.GOOS, exe)
+			if socket := cb.Client.Socket(); socket != "" {
+				env = append(env, "HC_SOCKET="+socket)
+			}
+			return CoreBinary(r.o.Getenv, r.o.Home, runtime.GOOS), env
+		}
 	}
 
 	// Sleeping chats are kept where every server on this herdr sees them.
 	if o.Session == "" {
-		shared := r.o.Getenv("ALMA_HERDR_SHARED_DIR")
-		if shared == "" {
-			shared = HerdrSharedDir(r.o.Home)
-		}
 		r.sharedDir = shared
 		r.Sleep = NewHerdrSleep(filepath.Join(shared, "sleeping.json"), []string{filepath.Join(o.DataDir, "sleeping.json")})
 	} else {
@@ -352,6 +391,7 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 	r.Router.RawSnapshot = r.Hub.RawSnapshot
 	r.Router.Notify = r.Hub.Notify
 	r.Router.WorktreesDir = r.o.WorktreesDir
+	r.Router.GitPrefs = r.o.GitPrefs
 	r.Router.TuiFirst = r.o.NewWorkspacesOnTui
 
 	r.Use = &PaneUse{Now: r.o.Now}
@@ -379,7 +419,20 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 	if r.o.TranscriptPath == nil {
 		r.o.TranscriptPath = r.transcriptPath
 	}
-	r.Calls = &SleepCalls{Router: r.Router, Asleep: r.Sleep, Kick: r.Hub.Kick, LastUsed: r.Use.SetLastUsed, Now: r.o.Now, WakeShell: r.wakeShell, Notice: r.sleepNotice}
+	r.Calls = &SleepCalls{Router: r.Router, Asleep: r.Sleep, Kick: r.Hub.Kick, LastUsed: r.Use.SetLastUsed, Now: r.o.Now, WakeShell: r.wakeShell, Notice: r.sleepNotice, SessionOf: r.heldAgySession, MachinePs: r.machinePs}
+	if r.CoreSource != nil {
+		r.Calls.PaneAccount = func(paneID string) AgentAccount {
+			if !isCoreID(paneID) {
+				return AgentAccount{}
+			}
+			return r.CoreSource.PaneAccount(paneID)
+		}
+	}
+	r.Calls.Prompted = func(pane, text string) {
+		if p := r.PaneSession(pane); p != nil && p.Val("agent") == "agy" {
+			r.agyQueue.prompted(pane, text, r.o.Now())
+		}
+	}
 	resumeFile := ""
 	if o.DataDir != "" {
 		resumeFile = filepath.Join(o.DataDir, "scheduled-resumes.json")
@@ -460,6 +513,7 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 		ScheduledResume:   r.Resume.Get,
 		ScheduledSend:     r.SchedSends.Get,
 		PermissionMode:    r.panePermissionMode,
+		Account:           r.paneAccount,
 		RemoteGrokSession: func(paneID, cwd string, since float64) string {
 			if r.CoreSource == nil {
 				return ""
@@ -523,6 +577,11 @@ func NewRuntime(o RuntimeOptions) *Runtime {
 		After:       r.o.After,
 	})
 	r.Sweeper = r.newSleepSweep()
+	// What each snapshot forgets (NoteUse): sleeping chats whose tab is
+	// closed, when closed panes were written, archived chats open again.
+	r.Calls.Forgotten = r.keepLost
+	r.Use.PruneSleep, r.Use.PruneWritten = r.pruneSleep, r.Sources.Active.Prune
+	r.Use.Archive, r.Use.ArchiveChanged = r.Archive, r.ArchiveChanged
 	if r.CoreSource != nil && o.Session == "" {
 		// A new tab that finds no free pty archives sleeping chats for one.
 		r.CoreSource.SetOutOfPtys(func() int {
@@ -969,6 +1028,20 @@ func (r *Runtime) AgySessionOf(paneID string) string {
 	return ""
 }
 
+// heldAgySession is the conversation the agy in paneID itself holds open, ""
+// when there is none or it was only guessed from the pane's folder: what
+// asks for it quits the agent and opens this conversation again, and a
+// guess could open another one. herdr's own pane names no session for agy.
+func (r *Runtime) heldAgySession(paneID string) string {
+	if r == nil || r.Sources == nil || r.Sources.Agy == nil {
+		return ""
+	}
+	if f, ok := r.Sources.Agy.Get(paneID); ok && f.Sure {
+		return f.ID
+	}
+	return ""
+}
+
 // SessionInSnapshot returns the decorated agent_session.value recorded for
 // paneID in the latest hub snapshot (covers agy, opencode, grok, etc.).
 func (r *Runtime) SessionInSnapshot(paneID string) string {
@@ -1036,6 +1109,29 @@ func (r *Runtime) SetPanePermHint(paneID, mode string) {
 // panePermissionMode computes a pane's observed per-session permission tier
 // ("ask", "auto", or "bypass") for supported coding agent panes, returning ""
 // for other agents.
+// paneAccount is the further login the agent in a pane is on: the one whose
+// folder holds its session, else the one its terminal was started on.
+func (r *Runtime) paneAccount(paneID string, p *jsonx.Object) (AgentAccount, bool) {
+	if len(r.Accounts.List()) == 0 {
+		return AgentAccount{}, false
+	}
+	agent, _ := p.Val("agent").(string)
+	if accountVar(agent) == "" || (r.Sources != nil && r.Sources.RemoteAddress(paneID) != "") {
+		return AgentAccount{}, false
+	}
+	var x AgentAccount
+	id, found := "", false
+	if s := objOf(p.Val("agent_session")); s != nil && s.Val("kind") == "id" {
+		id, found = r.Accounts.Where(agent, jsStr(s.Val("value")))
+	}
+	if found {
+		x, _ = r.Accounts.Get(id)
+	} else if r.CoreSource != nil && isCoreID(paneID) {
+		x = r.CoreSource.PaneAccount(paneID)
+	}
+	return x, x.Agent == agent
+}
+
 func (r *Runtime) panePermissionMode(paneID string, p *jsonx.Object) string {
 	if r.Sleep != nil {
 		if m := r.Sleep.PermissionMode(paneID); m != "" {
@@ -1066,7 +1162,8 @@ func (r *Runtime) panePermissionMode(paneID string, p *jsonx.Object) string {
 		if cwd == "" {
 			cwd, _ = p.Val("cwd").(string)
 		}
-		baseMode = r.CoreSource.ClaudeSettingsPerm(cwd)
+		account, _ := r.paneAccount(paneID, p)
+		baseMode = r.CoreSource.ClaudeSettingsPerm(cwd, account)
 	}
 	if baseMode == "" {
 		baseMode = DefaultPermissionModeForAgent(agent)

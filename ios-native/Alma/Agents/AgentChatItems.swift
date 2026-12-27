@@ -13,7 +13,13 @@ struct AgentChatItemView: View, Equatable {
     @ViewBuilder
     private var content: some View {
         switch item.kind {
-        case .user: UserBubble(item: item)
+        case .user:
+            // A lead's report or an operation's words: Alma's, not the user's (RelayNote.swift).
+            if let note = RelayNote.of(AgentQueuedStack.display(item.text ?? "")) {
+                RelayNoteRow(note: note)
+            } else {
+                UserBubble(item: item)
+            }
         case .assistant: AssistantText(id: item.id, text: item.text ?? "")
         case .thinking: ThinkingView(text: item.text ?? "")
         case .tool:
@@ -21,7 +27,7 @@ struct AgentChatItemView: View, Equatable {
                 if let ask = tool.askPart { AnsweredQuestionCard(part: ask) } else { AgentToolCard(tool: tool) }
             }
         case .notice: NoticeView(item: item)
-        case .recap: RecapView(text: item.text ?? "")
+        case .recap: RecapView(text: item.text ?? "", ask: item.ask)
         case .teammate: TeammateView(item: item)
         }
     }
@@ -277,8 +283,10 @@ private struct AgentStepsGroup: View {
     var span: TimeInterval? = nil
     var held = false
     var liveThought = false
-    @KeptFold("steps") private var open = false
-    @State private var collapsedThoughts: Set<String> = []
+    /// Nil until the reader folds or opens the run; then it stays, when the
+    /// run settles too.
+    @KeptChoice("steps") private var choice
+    @Environment(\.activityFolding) private var folding
 
     private var tools: [HerdrToolCall] { items.compactMap(\.tool) }
 
@@ -298,6 +306,7 @@ private struct AgentStepsGroup: View {
             // under the count so far, and fold to the line once the turn
             // is done.
             let live = running != nil || held
+            let shows = folding.steps(choice: choice, live: live)
             let aiSummary = live ? nil : ToolGroupSummaryStore.shared.summary(for: ToolGroupSummaries.herdrKey(for: items))
             let hasThinking = items.contains { $0.kind == .thinking }
             let headerText: String = {
@@ -312,7 +321,9 @@ private struct AgentStepsGroup: View {
             }()
             VStack(alignment: .leading, spacing: 8) {
                 Button {
-                    withAnimation(Motion.snappy) { open.toggle() }
+                    // The opposite of what is on screen: the latest steps
+                    // fold away as the whole run does.
+                    withAnimation(Motion.snappy) { choice = shows == .line }
                 } label: {
                     HStack(spacing: 5) {
                         if live { Spinner(size: .mini) }
@@ -334,81 +345,22 @@ private struct AgentStepsGroup: View {
                         }
                         Image(systemName: "chevron.right")
                             .font(.caption2.weight(.semibold))
-                            .rotationEffect(.degrees(open ? 90 : 0))
+                            .rotationEffect(.degrees(shows == .line ? 0 : 90))
                     }
                     .font(.footnote)
                     .foregroundStyle(Theme.Text.secondary)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("agent.steps")
                 .zIndex(1)
 
-                if open {
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                            if item.kind == .thinking {
-                                let itemPrevTime = index > 0 ? items[index - 1].time : prevTime
-                                let isLiveThought = liveThought && index == items.count - 1
-                                let thinkOpen = !collapsedThoughts.contains(item.id)
-                                InlineStepThinkingView(
-                                    text: item.text ?? "",
-                                    label: AgentStepsSummary.thoughtLabel(item: item, previousTime: itemPrevTime, live: isLiveThought),
-                                    open: thinkOpen,
-                                    onToggle: {
-                                        withAnimation(Motion.snappy) {
-                                            if thinkOpen {
-                                                collapsedThoughts.insert(item.id)
-                                            } else {
-                                                collapsedThoughts.remove(item.id)
-                                            }
-                                        }
-                                    }
-                                )
-                            } else {
-                                AgentChatItemView(item: item)
-                            }
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(Theme.Text.primary.opacity(0.1)).frame(width: 2)
-                    }
-                    .padding(.bottom, 4)
-                    .transition(.opacity)
-                } else if live {
-                    let tailStart = max(0, items.count - Self.liveTail)
-                    VStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(items.enumerated().dropFirst(tailStart)), id: \.element.id) { index, item in
-                            if item.kind == .thinking, liveThought, index == items.count - 1 {
-                                let itemPrevTime = index > 0 ? items[index - 1].time : prevTime
-                                let thinkOpen = !collapsedThoughts.contains(item.id)
-                                InlineStepThinkingView(
-                                    text: item.text ?? "",
-                                    label: AgentStepsSummary.thoughtLabel(item: item, previousTime: itemPrevTime, live: true),
-                                    open: thinkOpen,
-                                    onToggle: {
-                                        withAnimation(Motion.snappy) {
-                                            if thinkOpen {
-                                                collapsedThoughts.insert(item.id)
-                                            } else {
-                                                collapsedThoughts.remove(item.id)
-                                            }
-                                        }
-                                    }
-                                )
-                            } else {
-                                AgentChatItemView(item: item)
-                            }
-                        }
-                    }
-                    .padding(.leading, 10)
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(Theme.Text.primary.opacity(0.1)).frame(width: 2)
-                    }
-                    .padding(.bottom, 4)
-                    .transition(.opacity)
-                } else if !images.isEmpty {
+                switch shows {
+                case .all: steps()
+                case .tail: steps(latest: Self.liveTail)
+                case .line where !live && !images.isEmpty:
                     ToolResultImages(urls: images.map { HerdrMedia.url(for: $0.url) })
+                case .line: EmptyView()
                 }
                 // What the calls sent the user (`alma send file …`), open or not.
                 AgentSentFiles(tools: tools)
@@ -417,21 +369,51 @@ private struct AgentStepsGroup: View {
         }
     }
 
+    /// The run's steps: all of them, or the latest few, where only the
+    /// thought being written shows its words.
+    private func steps(latest: Int? = nil) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(items.enumerated().suffix(latest ?? items.count)), id: \.element.id) { index, item in
+                let thinking = liveThought && index == items.count - 1
+                if item.kind == .thinking, latest == nil || thinking {
+                    StepThought(
+                        text: item.text ?? "",
+                        label: AgentStepsSummary.thoughtLabel(item: item, previousTime: index > 0 ? items[index - 1].time : prevTime, live: thinking)
+                    )
+                    .environment(\.rowFoldKey, item.id)
+                } else {
+                    AgentChatItemView(item: item)
+                }
+            }
+        }
+        .padding(.leading, 10)
+        .overlay(alignment: .leading) {
+            Capsule().fill(Theme.Text.primary.opacity(0.1)).frame(width: 2)
+        }
+        .padding(.bottom, 4)
+        .transition(.opacity)
+    }
+
     /// How many of the latest steps show while they run.
     private static let liveTail = 4
 }
 
-private struct InlineStepThinkingView: View {
+/// A thought among the steps: its words are there with them, unless
+/// Settings → Fold thinking keeps them for a tap.
+private struct StepThought: View {
     let text: String
     let label: String
-    let open: Bool
-    let onToggle: () -> Void
+    @KeptChoice("thought") private var choice
+    @Environment(\.activityFolding) private var folding
 
     var body: some View {
+        let open = choice ?? !folding.foldsThinking
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
-                Button(action: onToggle) {
+                Button {
+                    withAnimation(Motion.snappy) { choice = !open }
+                } label: {
                     HStack(spacing: 5) {
                         Text(label)
                         Image(systemName: "chevron.right")
@@ -580,7 +562,7 @@ private struct AssistantText: View {
         } } preview: {
             MessagePreview(text: text, user: false)
         }
-        .sheet(isPresented: $selecting) { SelectTextSheet(text: text, onQuote: (id.isEmpty ? nil : quote).map { quote in { s in
+        .apartSheet(isPresented: $selecting, size: .tall, inRow: true) { SelectTextSheet(text: text, onQuote: (id.isEmpty ? nil : quote).map { quote in { s in
             // The context from the occurrence selected, in the text as the sheet showed it.
             let shown = SelectableText.styled(text).string
             if let cite = Cite(quoting: s.text, in: shown, selected: s.range, messageId: id, threadId: paneID ?? "") {
@@ -593,6 +575,8 @@ private struct AssistantText: View {
 private struct UserBubble: View {
     let item: HerdrChatItem
     @State private var selecting = false
+    /// What this message has been called since it was sent.
+    @Environment(\.agentRowID) private var rowID
     @Environment(\.herdrCites) private var cites
     @Environment(\.herdrQuote) private var quote
     @Environment(\.herdrPaneID) private var paneID
@@ -634,9 +618,11 @@ private struct UserBubble: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
                         .background(Theme.Bubble.user, in: RoundedRectangle(cornerRadius: Theme.Radius.bubble, style: .continuous))
-                        // Hidden while the composer's words fly into it.
-                        .sendFlightTarget(item.id)
                         .sendRippleLeaf()
+                        // Hidden while the composer's words fly into it, or
+                        // its bubble comes from the queue.
+                        .sendFlightTarget(rowID ?? item.id)
+                        .bubbleSpot(.chat, rowID ?? item.id, leaves: item.id.hasPrefix("sending-"))
                         .contextMenu { Deferred {
                             let plain = HerdrQuote.plainText(text)
                             if let quote, !item.id.hasPrefix("sending-") {
@@ -694,7 +680,7 @@ private struct UserBubble: View {
                         } } preview: {
                             MessagePreview(text: text, user: true)
                         }
-                        .sheet(isPresented: $selecting) {
+                        .apartSheet(isPresented: $selecting, size: .tall, inRow: true) {
                             SelectTextSheet(text: bodyText, onQuote: (item.id.hasPrefix("sending-") ? nil : quote).map { quote in { s in
                                 let shown = SelectableText.styled(bodyText).string
                                 if let c = Cite(quoting: s.text, in: shown, selected: s.range, messageId: item.id, threadId: paneID ?? "") {
@@ -758,13 +744,23 @@ private struct BoardContextFold: View {
 /// Messages waiting for the agent to finish its turn, stacked above the
 /// composer the way Claude Code shows them under its prompt.
 struct AgentQueuedStack: View {
-    let queued: [HerdrQueuedMessage]
-    /// Claude Code's send-now key: what waits goes in at the agent's next
-    /// step rather than after its turn (Discord: xy). nil for other agents.
+    /// By value, each with what it is known as from the press of Send on
+    /// (AgentChatModel.chips): the stack on its way out still draws, and
+    /// asking then gave the last one another name, so a second one came up
+    /// where it had been.
+    let queued: [Chip]
+    /// The agent's send-now key: what waits goes in at its next step rather
+    /// than after its turn (Discord: xy). nil for an agent without one.
     var sendNow: (() async -> Void)? = nil
     @State private var sending = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        // What waits stays put as the stack grows and shrinks over it.
+        FootAnchored { stack }
+    }
+
+    private var stack: some View {
         VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 6) {
                 Label(queued.count == 1 ? "Queued" : "\(queued.count) queued", systemImage: "clock")
@@ -803,13 +799,21 @@ struct AgentQueuedStack: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .floatingChrome(RoundedRectangle(cornerRadius: 16, style: .continuous), interactive: false)
-                    .transition(.asymmetric(insertion: .offset(y: 10).combined(with: .opacity), removal: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity)))
+                    .sendFlightTarget(q.id)
+                    .bubbleSpot(.queue, q.id, leaves: true)
+                    .transition(reduceMotion ? .asymmetric(insertion: .opacity.animation(Motion.snappy), removal: .identity)
+                        : .asymmetric(insertion: .offset(y: 10).combined(with: .opacity), removal: .scale(scale: 0.9, anchor: .bottomTrailing).combined(with: .opacity)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
         .padding(.horizontal, Theme.Spacing.gutter)
-        .animation(Motion.snappy, value: queued)
+        .animation(reduceMotion ? nil : Motion.snappy, value: queued)
+    }
+
+    struct Chip: Identifiable, Equatable {
+        let id: String
+        let text: String
     }
 
     /// Bracketed-paste prompts come back from Claude Code wrapped in
@@ -1334,12 +1338,21 @@ private struct CommandRerunLine: View {
 /// Claude Code's recap of an idle session: where things stand and what's next.
 private struct RecapView: View {
     let text: String
+    /// What the user first asked: someone back after days may not remember.
+    var ask: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Label("Recap", systemImage: "clock.arrow.circlepath")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Theme.Text.secondary)
+            if let ask {
+                Text("Original request: \(ask)")
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.Text.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.bottom, 2)
+            }
             MarkdownText(text: text.trimmingCharacters(in: .whitespacesAndNewlines))
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1405,6 +1418,9 @@ struct AgentToolCard: View {
     let tool: HerdrToolCall
     @Environment(\.herdrPaneID) private var paneID
     @Environment(\.openHerdrSubagent) private var openSubagent
+    /// Folded with Settings → Tool calls on Expanded too: a run is one cell,
+    /// and twenty calls laid out with their output took it ten times as long
+    /// to come on screen (173 ms against 20) and eight screens of height.
     @KeptFold("tool") private var open = false
     @State private var showSubagent = false
 
@@ -1537,64 +1553,10 @@ private struct ToolDetail: View {
             }
             let isTodoTool = tool.name == "TodoWrite" || tool.name == "todo_write" || tool.name == "todowrite" || tool.name == "update_plan" || tool.name == "update_steps"
             if let result = tool.result, !result.isEmpty, (!isTodoTool || tool.isError) {
-                let text = Text(CodeURL.linked(result, color: tool.isError ? Theme.Text.destructive : Theme.Text.secondary))
-                    .font(.terminalFace(size: 12))
-                    .foregroundStyle(tool.isError ? Theme.Text.destructive : Theme.Text.secondary)
-                    .modifier(SelectableUnlessLinked(linked: !CodeURL.words(in: result).isEmpty))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                // Short output takes its own height; a ScrollView alone
-                // would always take the whole 260pt and leave a gap.
-                ViewThatFits(in: .vertical) {
-                    text.fixedSize(horizontal: false, vertical: true)
-                    ScrollView(.vertical) { text }.frame(height: 260)
-                }
-                .frame(maxHeight: 260)
-                .fixedSize(horizontal: false, vertical: true)
-                .modifier(LoopbackOpensOnComputer())
+                ToolOutput(text: result, color: tool.isError ? Theme.Text.destructive : Theme.Text.secondary)
+                    .modifier(LoopbackOpensOnComputer())
             }
         }
-    }
-}
-
-/// Removed lines in red, added lines in green, trimmed to what changed.
-struct EditDiff: View {
-    let old: String
-    let new: String
-
-    var body: some View {
-        let lines = Self.diff(old: old, new: new)
-        ScrollView(.horizontal, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
-                    Text(line.prefix + line.text)
-                        .font(.system(.caption, design: .monospaced))
-                        .foregroundStyle(line.prefix == " " ? Theme.Text.secondary : Theme.Text.primary)
-                        .padding(.horizontal, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(line.prefix == "-" ? Color.red.opacity(0.08) : line.prefix == "+" ? Color.green.opacity(0.09) : .clear)
-                }
-            }
-            .padding(.vertical, 6)
-        }
-        .background(Theme.Surface.code, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-    }
-
-    struct Line { var prefix: String; var text: String }
-
-    /// A line diff with the common head and tail kept as context.
-    static func diff(old: String, new: String) -> [Line] {
-        let a = old.components(separatedBy: "\n")
-        let b = new.components(separatedBy: "\n")
-        var head = 0
-        while head < a.count, head < b.count, a[head] == b[head] { head += 1 }
-        var tail = 0
-        while tail < a.count - head, tail < b.count - head, a[a.count - 1 - tail] == b[b.count - 1 - tail] { tail += 1 }
-        var out: [Line] = []
-        out += a[max(0, head - 2)..<head].map { Line(prefix: " ", text: $0) }
-        out += a[head..<(a.count - tail)].map { Line(prefix: "-", text: $0) }
-        out += b[head..<(b.count - tail)].map { Line(prefix: "+", text: $0) }
-        out += a[(a.count - tail)..<min(a.count, a.count - tail + 2)].map { Line(prefix: " ", text: $0) }
-        return out
     }
 }
 
@@ -1850,7 +1812,7 @@ struct AgentTurnFooter: View {
         .font(.caption)
         .foregroundStyle(Theme.Text.tertiary)
         .padding(.top, -6)
-        .sheet(isPresented: $showingChanges) { AgentTurnChangesSheet(changes: AgentTurnChanges.of(end.edits)) }
+        .apartSheet(isPresented: $showingChanges, size: .half, inRow: true) { AgentTurnChangesSheet(changes: AgentTurnChanges.of(end.edits)) }
     }
 
     static func duration(_ t: TimeInterval) -> String {

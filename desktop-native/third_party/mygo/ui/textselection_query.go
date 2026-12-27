@@ -26,6 +26,31 @@ type TextSelection struct {
 	Unit int
 }
 
+// SelectionWithin reports whether the window's text selection is inside the
+// element with that ID (Element.ID), as the last frame built it: a toolbar
+// over the text of a list tells it by this from text selected in a dialog
+// or a popover that lies over the list, whose boxes overlap the list's.
+func (c *Context) SelectionWithin(id uint64) bool {
+	rt := c.runtime()
+	if rt == nil || id == 0 {
+		return false
+	}
+	if _, _, selected := rt.textSelectionBounds(); !selected {
+		return false
+	}
+	for _, part := range rt.selectedTexts(rt.selection.scope) {
+		for s := rt.states[part.ID]; s != nil; s = rt.states[s.parent] {
+			if s.id == id {
+				return true
+			}
+			if s.parent == 0 {
+				break
+			}
+		}
+	}
+	return false
+}
+
 // TextSelection returns the window's current non-empty text selection
 // across selectable text, if there is one.
 func (c *Context) TextSelection() (TextSelection, bool) {
@@ -120,6 +145,22 @@ func (c *Context) SelectText(fromID uint64, fromAt int, toID uint64, toAt int) b
 	rt.selection = textSelection{scope: a.textScope, anchor: p, caret: q, start: [2]textPoint{p, q}}
 	c.Invalidate()
 	return true
+}
+
+// TextSelectionEnds is where the window's text selection starts and ends,
+// as the Selectable container it is in and the elements holding its two
+// ends (Element.ID), whichever comes first; zeros without one. An empty
+// selection counts: a click leaves one, which Shift and the next click
+// extend. A container building only what is in view builds these too, and
+// what lies between them: a selection is dropped with the element an end
+// is in, and copying takes the text that is there (alma patch).
+func (c *Context) TextSelectionEnds() (scope, anchor, caret uint64) {
+	rt := c.runtime()
+	if rt == nil {
+		return 0, 0, 0
+	}
+	s := &rt.selection
+	return s.scope, s.anchor.id, s.caret.id
 }
 
 // ClearTextSelection drops the window's text selection.

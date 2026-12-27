@@ -125,6 +125,80 @@ func TestObserveCommandsAndWindow(t *testing.T) {
 	}
 }
 
+func TestObserveLiveContextUsageGuards(t *testing.T) {
+	r := newUpdRig(t)
+	r.s.ThreadID = "live"
+	r.s.AlmaThreadID = "live"
+	r.s.Config = SessionConfig{Command: "codex-acp"}
+	r.s.Guard = NewTurnGuard(TurnHooks{}, -1)
+	r.m.mu.Lock()
+	r.m.sessions[r.s.Key] = r.s
+	r.m.mu.Unlock()
+
+	var calls [][3]any
+	r.h.OnContextUsage = func(threadID string, used, win int) {
+		calls = append(calls, [3]any{threadID, used, win})
+	}
+	done := make(chan struct{})
+	released := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = r.s.Guard.Prompt(context.Background(), "s1", nil, func() (any, error) {
+			<-released
+			return nil, nil
+		})
+	}()
+	// Wait until the prompt is registered in-flight.
+	for !r.s.Guard.HasInflight() {
+	}
+
+	// Matching active session works, including drops.
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":200000,"size":258400}}`))
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":80000,"size":258400}}`))
+	// Missing sessionId, child sessionId, and zero used are ignored.
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"update":{"sessionUpdate":"usage_update","used":50000,"size":258400}}`))
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"child","update":{"sessionUpdate":"usage_update","used":12000,"size":258400}}`))
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":0,"size":258400}}`))
+	// Non-primary thread (AlmaThreadID != ThreadID) is ignored.
+	r.s.AlmaThreadID = "parent"
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":70000,"size":258400}}`))
+	r.s.AlmaThreadID = "live"
+	// Replaced session is ignored.
+	r.m.mu.Lock()
+	r.m.sessions[r.s.Key] = &Session{Key: r.s.Key}
+	r.m.mu.Unlock()
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":60000,"size":258400}}`))
+	r.m.mu.Lock()
+	r.m.sessions[r.s.Key] = r.s
+	r.m.mu.Unlock()
+	// Claude Code mid-stream update without cost is ignored for broadcast,
+	// while still recording liveCtxUsed / turnContextUsed.
+	r.s.Config.Command = "claude-code-acp"
+	r.m.observeUpdate(r.s, r.h, jobj(t, `{"sessionId":"s1","update":{"sessionUpdate":"usage_update","used":55000,"size":200000}}`))
+	if got := r.s.LiveContextUsed(); got != 55000 {
+		t.Fatalf("LiveContextUsed = %d, want 55000", got)
+	}
+	if got := r.s.Guard.TurnContextUsed(); got != 55000 {
+		t.Fatalf("TurnContextUsed = %d, want 55000", got)
+	}
+
+	close(released)
+	<-done
+
+	want := [][3]any{
+		{"live", 200000, 258400},
+		{"live", 80000, 258400},
+	}
+	if len(calls) != len(want) || calls[0] != want[0] || calls[1] != want[1] {
+		t.Fatalf("calls = %v, want %v", calls, want)
+	}
+	// A new prompt clears TurnContextUsed.
+	_, _ = r.s.Guard.Prompt(context.Background(), "s1", nil, func() (any, error) { return nil, nil })
+	if got := r.s.Guard.TurnContextUsed(); got != 0 {
+		t.Fatalf("TurnContextUsed after next prompt = %d, want 0", got)
+	}
+}
+
 const permParams = `{"sessionId":"s1","toolCall":{"toolCallId":"tc-1","title":"Bash","kind":"execute","rawInput":{"command":"ls"}},
 "options":[{"optionId":"o-once","kind":"allow_once"},{"optionId":"o-always","kind":"allow_always"},{"optionId":"o-rej","kind":"reject_once"}]}`
 

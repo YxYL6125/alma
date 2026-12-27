@@ -60,6 +60,9 @@ struct MessageRow: View, Equatable {
             if recoveryRepeat { EmptyView() } else { RecoveryRow() }
         } else if message.metadata.isCompactionIndicator {
             if compactionInlined { EmptyView() } else { CompactionRow(message: message) }
+        } else if let note = RelayNote.of(message) {
+            // A lead's report or an operation's words: Alma's, not the user's (RelayNote.swift).
+            RelayMessageRow(message: message, note: note, turnFold: turnFold)
         } else {
             switch message.role {
             case .user: UserRow(message: message, generating: generating, turnFold: turnFold, steerState: steerState)
@@ -250,7 +253,7 @@ private struct CompactionRow: View {
             seam
         }
         .padding(.horizontal, Theme.Spacing.gutter)
-        .sheet(isPresented: $showSummary) {
+        .apartSheet(isPresented: $showSummary, size: .half, inRow: true) {
             CompactionSummarySheet(summary: meta.compactionSummary ?? "", detail: detail)
         }
     }
@@ -380,11 +383,42 @@ private struct SteerDeliveryBadge: View {
     }
 }
 
+/// A lead's report or an operation's words in an Alma chat: the chip, and
+/// the turn's fold-all button under it as under any message that began one.
+private struct RelayMessageRow: View {
+    let message: ChatMessage
+    let note: RelayNote
+    let turnFold: [TurnFold.Segment]
+    @Environment(AppModel.self) private var app: AppModel?
+    @Environment(ThreadModel.self) private var thread: ThreadModel?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            RelayNoteRow(note: note)
+                .environment(\.rowFoldKey, message.id)
+            if let thread, TurnFold.shows(turnFold) {
+                let turnFold = TurnFold.under(app?.folding ?? ActivityFolding(), turnFold)
+                TurnFoldButton(control: TurnFold.Control(anyOpen: TurnFold.anyOpen(turnFold, choices: thread.segmentFold, defaultOpen: DevFlags.expandAll)) {
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) {
+                        thread.segmentFold = TurnFold.toggled(turnFold, choices: thread.segmentFold, defaultOpen: DevFlags.expandAll)
+                    }
+                })
+                .padding(.vertical, -6)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
+        .padding(.horizontal, Theme.Spacing.gutter)
+    }
+}
+
 private struct UserRow: View {
     let message: ChatMessage
     let generating: Bool
     let turnFold: [TurnFold.Segment]
     let steerState: SteeringDeliveryState?
+    @Environment(AppModel.self) private var app: AppModel?
     @Environment(ThreadModel.self) private var thread: ThreadModel?
     @Environment(\.personalChat) private var personal
     @State private var selecting = false
@@ -466,9 +500,9 @@ private struct UserRow: View {
                         .padding(.horizontal, 15)
                         .padding(.vertical, 10)
                         .personalGlass(RoundedRectangle(cornerRadius: 20, style: .continuous), .light, shadow: false)
+                        .sendRippleLeaf(selectable: true)
                         // Hidden while the composer's words fly into it.
                         .sendFlightTarget(message.sendKey)
-                        .sendRippleLeaf(selectable: true)
                 }
                 if let steerState {
                     SteerDeliveryBadge(state: steerState)
@@ -478,6 +512,7 @@ private struct UserRow: View {
                     VersionPager(message: message, locked: generating)
                 }
                 if let thread, TurnFold.shows(turnFold) {
+                    let turnFold = TurnFold.under(app?.folding ?? ActivityFolding(), turnFold)
                     TurnFoldButton(control: TurnFold.Control(anyOpen: TurnFold.anyOpen(turnFold, choices: thread.segmentFold, defaultOpen: DevFlags.expandAll)) {
                         // All at once and without a transition: a dozen rails sliding together reads as a jolt.
                         var t = Transaction()
@@ -548,7 +583,7 @@ private struct UserRow: View {
         } } preview: {
             MessagePreview(text: parsed.plain, user: true)
         }
-        .sheet(isPresented: $selecting) {
+        .apartSheet(isPresented: $selecting, size: .tall, inRow: true) {
             SelectTextSheet(text: parsed.plain, onQuote: quotable ? { (s: QuotedSelection) -> Void in thread?.beginQuote(message, text: s.text, shown: SelectableText.styled(parsed.plain).string, at: s.range) } : nil)
         }
         .modifier(DeleteMessageConfirm(message: message, thread: thread, isPresented: $deleting))
@@ -1123,7 +1158,7 @@ private struct AssistantRow: View {
         } preview: {
             MessagePreview(text: workOnly ? workSummary : message.plainText, user: false)
         }
-        .sheet(isPresented: $selecting) {
+        .apartSheet(isPresented: $selecting, size: .tall, inRow: true) {
             let text = selectText ?? message.plainText
             SelectTextSheet(text: text, onQuote: quotable ? { (s: QuotedSelection) -> Void in thread?.beginQuote(message, text: s.text, shown: SelectableText.styled(text).string, at: s.range) } : nil)
         }
@@ -1274,17 +1309,16 @@ private struct AssistantRow: View {
     }
 
     /// What she has sent so far. Her words once finished; what she shows or
-    /// asks (images, widgets, a question); a step only when it waits on the
-    /// user's OK. The last group of a streaming turn is still being written.
+    /// asks (images, widgets, a question). Never a step: one that waits on the
+    /// user's OK asks over the composer. The last group of a streaming turn
+    /// is still being written.
     static func sent(_ groups: [Group], streaming: Bool) -> [Group] {
         var out: [Group] = []
         for (i, g) in groups.enumerated() {
             let writing = streaming && i == groups.count - 1
             switch g {
-            case .reasoning:
+            case .reasoning, .tools, .activity:
                 continue
-            case .tools(let ps), .activity(let ps):
-                if ps.contains(where: { $0.state == "approval-requested" }) { out.append(g) }
             case .text, .completion, .widget:
                 if !writing { out.append(g) }
             case .image, .file, .question:
@@ -1419,10 +1453,12 @@ private struct AssistantRow: View {
             ReasoningRow(parts: parts,
                          streaming: streaming && isLast,
                          duration: stamped.isEmpty ? message.metadata.reasoningDuration : stamped.reduce(0, +))
+        // What a chat waits on is over its composer (ComposerApprovals). A
+        // subagent's page has none: there the card sits under the step.
         case .tools(let parts):
             VStack(alignment: .leading, spacing: 8) {
                 ToolGroupRow(parts: parts.map { $0.withThread(message.threadId) })
-                ApprovalCards(parts: parts)
+                if thread == nil { ApprovalCards(parts: parts) }
             }
         case .activity(let parts):
             VStack(alignment: .leading, spacing: 8) {
@@ -1431,8 +1467,9 @@ private struct AssistantRow: View {
                                 holdOpen: streaming,
                                 messageDuration: message.metadata.reasoningDuration,
                                 userOpen: foldBinding(group.id),
-                                foldedWhileLive: botAuthor != nil)
-                ApprovalCards(parts: parts)
+                                foldedWhileLive: botAuthor != nil,
+                                thoughtFold: { foldBinding("\(group.id)#\($0)") })
+                if thread == nil { ApprovalCards(parts: parts) }
             }
         case .widget(let p, let html):
             WidgetView(part: p, html: html)
@@ -2292,6 +2329,7 @@ struct ToolLine: View {
 struct ToolDetailSheet: View {
     let part: Part
     @Environment(\.dismiss) private var dismiss
+    @State private var rest = SourceRest()
 
     /// Shell-style outputs ({stdout, stderr, exitCode}) read as a terminal
     /// transcript; anything else falls back to JSON.
@@ -2366,15 +2404,10 @@ struct ToolDetailSheet: View {
         let start: Int
     }
 
-    /// A Write past this many lines stays the plain Content box: thousands
-    /// of added rows built at once would stall the sheet.
-    private static let writeDiffMaxLines = 3000
-
     static func editChanges(tool: String?, input: JSONValue, output: JSONValue) -> [EditChange]? {
         switch tool {
         case "Write":
-            guard let c = input["content"]?.string,
-                  c.utf8.reduce(0, { $0 + ($1 == 10 ? 1 : 0) }) < writeDiffMaxLines else { return nil }
+            guard let c = input["content"]?.string else { return nil }
             return [EditChange(id: 0, old: "", new: c, start: 1)]
         case "Edit":
             guard let o = input["old_string"]?.string, let n = input["new_string"]?.string else { return nil }
@@ -2434,13 +2467,13 @@ struct ToolDetailSheet: View {
                                 .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                             let path = input["file_path"]?.string ?? input["path"]?.string ?? ""
                             ForEach(changes) { ch in
-                                DiffView(rows: LineDiff.rows(LineDiff.diff(ch.old, ch.new)), path: path, old: ch.old, new: ch.new, firstLine: ch.start)
+                                DiffView(change: .sides(old: ch.old, new: ch.new, first: ch.start), path: path)
                             }
                         }
                     } else if let p = primaryInput {
-                        codeSection(p.key.replacingOccurrences(of: "_", with: " ").capitalized, p.value)
+                        codeSection(0, p.key.replacingOccurrences(of: "_", with: " ").capitalized, p.value)
                     } else if !input.isNull, input.object == nil {
-                        codeSection(String(localized: "Input"), input.string ?? input.prettyText)
+                        codeSection(0, String(localized: "Input"), input.string ?? input.prettyText)
                     }
                     let extras = secondaryInputs
                     if !extras.isEmpty {
@@ -2454,17 +2487,18 @@ struct ToolDetailSheet: View {
                         }
                     }
                     if let sh = shell {
-                        if !sh.stdout.isEmpty { codeSection(String(localized: "Output"), sh.stdout) }
-                        if !sh.stderr.isEmpty { codeSection(String(localized: "Errors"), sh.stderr, tint: Theme.Text.destructive) }
+                        if !sh.stdout.isEmpty { codeSection(1, String(localized: "Output"), sh.stdout) }
+                        if !sh.stderr.isEmpty { codeSection(2, String(localized: "Errors"), sh.stderr, tint: Theme.Text.destructive) }
                         if sh.stdout.isEmpty, sh.stderr.isEmpty, part.state == "output-available" {
                             Text("No output").font(.callout).foregroundStyle(.tertiary)
                         }
                     } else {
-                        codeSection(String(localized: "Output"), outputText)
+                        codeSection(1, String(localized: "Output"), outputText)
                     }
                 }
                 .padding(Theme.Spacing.gutter)
             }
+            .onScrollMovement { rest.moving = $0 }
             .navigationTitle(ToolRowLabel.from(part).verb)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
@@ -2514,47 +2548,12 @@ struct ToolDetailSheet: View {
         .foregroundStyle(.secondary)
     }
 
-    private struct CodeRow: Identifiable {
-        let id: Int
-        let text: String
-    }
-
-    /// One row per line, long lines continued on further rows. A single `Text`
-    /// holding a long output grew past what Core Animation will draw and the
-    /// box came up empty (same failure as `SourceView`).
-    private static func codeRows(_ text: String) -> [CodeRow] {
-        let wrap = 160
-        let body = text.count > 40_000 ? String(text.prefix(40_000)) + "\n…" : text
-        var rows: [CodeRow] = []
-        for line in body.split(separator: "\n", omittingEmptySubsequences: false) {
-            var rest = Substring(line)
-            repeat {
-                let piece = rest.prefix(wrap)
-                rows.append(CodeRow(id: rows.count, text: piece.isEmpty ? " " : String(piece)))
-                rest = rest.dropFirst(piece.count)
-            } while !rest.isEmpty
-        }
-        return rows
-    }
-
     @ViewBuilder
-    private func codeSection(_ title: String, _ text: String, tint: Color? = nil) -> some View {
+    private func codeSection(_ order: Int, _ title: String, _ text: String, tint: Color? = nil) -> some View {
         if !text.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(Self.codeRows(text)) { row in
-                            Text(CodeURL.linked(row.text, color: tint ?? Theme.Text.primary)).fixedSize(horizontal: true, vertical: false)
-                        }
-                    }
-                    .font(.code)
-                    .foregroundStyle(tint ?? .primary)
-                    .textSelection(.enabled)
-                    .padding(12)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.Surface.code, in: RoundedRectangle(cornerRadius: Theme.Radius.code, style: .continuous))
+                CodeBox(text: text, tint: tint, rest: rest, order: order)
             }
         }
     }
@@ -2605,10 +2604,12 @@ extension TurnFold {
             case .assistant:
                 guard user != nil else { continue }
                 // A room bot's thinking stays folded while it streams too (ActivitySegment.foldedWhileLive).
-                let live = generating && i == messages.count - 1 && !m.isPostedWhole && BotAuthorMeta(m.metadata.raw["botAuthor"]) == nil
+                let bot = BotAuthorMeta(m.metadata.raw["botAuthor"]) != nil
+                let live = generating && i == messages.count - 1 && !m.isPostedWhole && !bot
                 for g in AssistantRow.foldedActivity(AssistantRow.groupedParts(m.parts)) {
                     guard case .activity(let ps) = g else { continue }
-                    segs.append(Segment(id: key(m.id, g.id), waitsOnApproval: ps.contains { $0.state == "approval-requested" }, units: ps.count, openByDefault: live))
+                    segs.append(Segment(id: key(m.id, g.id), waitsOnApproval: ps.contains { $0.state == "approval-requested" }, units: ps.count, openByDefault: live,
+                                        thinkingOnly: ps.allSatisfy { $0.kind == .reasoning }, bot: bot))
                 }
             case .system:
                 continue

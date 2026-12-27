@@ -6,13 +6,14 @@ package herdr
 
 import (
 	"encoding/json"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 )
 
 // AgentStatus is what an agent is doing: blocked, working, done, idle or
@@ -160,6 +161,8 @@ type Pane struct {
 	// PermissionMode is the per-pane permission tier ("ask" or "bypass") for
 	// supported coding agent panes; "" for other panes or older servers.
 	PermissionMode string
+	// Account is the login its agent runs on; empty on the default one.
+	Account AgentAccount
 }
 
 // PaneUsageLimit mirrors the server's usage_limit pane field.
@@ -381,6 +384,7 @@ func ParseSnapshot(v any) Snapshot {
 			BlockedKind: jstr(p, "blocked_kind"), UsageLimit: usageLimit, Disconnected: disc, ScheduledResume: schedResume,
 			ScheduledSend:  ParseScheduledSend(p["scheduled_send"]),
 			PermissionMode: jstr(p, "permission_mode"),
+			Account:        parseAccount(p["account"]),
 		})
 	}
 	return s
@@ -390,7 +394,7 @@ func ParseSnapshot(v any) Snapshot {
 // `<pasted_content id="…">` tag a long task sent with `alma herdr new` came
 // wrapped in (a server that named the turn after its first line sent it as
 // `<pasted content id="bb30"`), or Claude Code's `[Pasted text #1 +20 lines]`.
-var pastePlaceholder = regexp.MustCompile(`(?i)^(?:</?\\?pasted[_ -]?content\b[^>]*>?|\[pasted text #[0-9]+(?: \+[0-9]+ lines?)?\])$`)
+var pastePlaceholder = lazyre.New(`(?i)^(?:</?\\?pasted[_ -]?content\b[^>]*>?|\[pasted text #[0-9]+(?: \+[0-9]+ lines?)?\])$`)
 
 // IsPastePlaceholder is whether a title is nothing but a stand-in for
 // pasted text, which says nothing about the conversation.
@@ -465,14 +469,14 @@ func AgentHasChat(agent string) bool {
 	return agent == "claude" || agent == "codex" || agent == "pi" || agent == "omp" || agent == "agy" || agent == "opencode" || agent == "grok"
 }
 
-// PaneCanRestart is whether the computer can quit the agent and reopen it
-// (agy has no resume Alma can run).
+// PaneCanRestart is whether the computer can quit the agent and reopen its
+// session (OpenCode and Grok Build can't yet).
 func PaneCanRestart(p Pane) bool {
 	if p.Disconnected != nil && p.Disconnected.SessionID != "" {
 		a := p.Disconnected.Agent
-		return a == "claude" || a == "codex" || a == "pi" || a == "omp"
+		return a == "claude" || a == "codex" || a == "pi" || a == "omp" || a == "agy"
 	}
-	return PaneHasChat(p) && p.Agent != "" && p.Agent != "agy" && p.Agent != "opencode" && p.Agent != "grok"
+	return PaneHasChat(p) && p.Agent != "" && p.Agent != "opencode" && p.Agent != "grok"
 }
 
 // Per-pane permission tiers for interactive coding agents.
@@ -796,11 +800,11 @@ func PaneName(s Snapshot, p Pane) string {
 }
 
 var (
-	genericLabel = regexp.MustCompile(`(?i)^(\d+|tab \d+)$`)
+	genericLabel = lazyre.New(`(?i)^(\d+|tab \d+)$`)
 	// A title that names only the agent, the shell or a path. On Windows a
 	// pi run from PowerShell leaves the shell's own title up: the path to
 	// powershell.exe, or a bare "powershell".
-	genericTitle = regexp.MustCompile(`(?i)^(lead mode is (on|off) for this conversation.*|<?lead-report>.*|claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|/.*|[a-z]:\\.*|.*\.exe( .*)?)$`)
+	genericTitle = lazyre.New(`(?i)^(lead mode is (on|off) for this conversation.*|<?lead-report>.*|claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|hermes|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|/.*|[a-z]:\\.*|.*\.exe( .*)?)$`)
 )
 
 // ConversationTitle is the tab's name when someone gave it one, else the
@@ -861,7 +865,7 @@ func conversationTitle(label string, number int, hasTab bool, paneLabel, title, 
 	return fallback
 }
 
-var sessionTitleOnlyAgent = regexp.MustCompile(`^π( - .*)?$`)
+var sessionTitleOnlyAgent = lazyre.New(`^π( - .*)?$`)
 
 // SessionTitles is what the tab's agents named their sessions and latest
 // turns, the lead pane first, without the tab's own label or a title that
@@ -1094,7 +1098,7 @@ type AgentKindInfo struct {
 
 // AgentKinds is the agents a new tab can start, in menu order. omp
 // (oh-my-pi) keeps pi's session files, so its chat is read as pi's.
-var AgentKinds = []AgentKindInfo{{"claude", "Claude Code"}, {"codex", "Codex"}, {"pi", "pi"}, {"omp", "omp"}, {"amp", "Amp"}, {"opencode", "OpenCode"}, {"devin", "Devin"}, {"agy", "Antigravity"}, {"grok", "Grok Build"}}
+var AgentKinds = []AgentKindInfo{{"claude", "Claude Code"}, {"codex", "Codex"}, {"pi", "pi"}, {"omp", "omp"}, {"amp", "Amp"}, {"opencode", "OpenCode"}, {"devin", "Devin"}, {"hermes", "Hermes"}, {"agy", "Antigravity"}, {"grok", "Grok Build"}}
 
 // InstalledKinds is AgentKinds narrowed to the ones installed (State.Installed);
 // every kind when installed is nil (unknown) or names none of them.
@@ -1118,7 +1122,7 @@ func InstalledKinds(installed []AgentKind) []AgentKindInfo {
 func RestartErrorMessage(code, detail, name string) string {
 	switch code {
 	case "quit_timeout":
-		return name + " wouldn't quit, even when it was killed."
+		return "Timed out waiting for " + name + " to exit. Check the terminal before retrying."
 	case "start_failed":
 		if detail != "" {
 			return name + " quit but didn't open again: " + detail

@@ -22,7 +22,6 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +33,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/embeddings"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/router"
 )
 
@@ -245,7 +245,7 @@ func hasContentParts(parts []any) bool {
 	return false
 }
 
-var dispatchRunID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var dispatchRunID = lazyre.New(`^[A-Za-z0-9_-]{1,64}$`)
 
 const busyNote = "[This message arrived while you were busy with another turn. It was not part of that turn and is handled on its own, outside your turns: it gets a reply of its own and, if it asks for work, a background run whose result is posted in this conversation, quoting it. It is not missed — don't answer it or start it again. Asked about it, say it is being handled; `alma personal runs` lists the runs.]"
 
@@ -429,7 +429,7 @@ func pushRow(row effRow, parts []any, hasParts bool, hostZone string) (*effMsg, 
 	return &effMsg{parts: append([]any{textPart(line)}, parts...), hasParts: true, role: row.role, id: row.msgID, meta: row.msgMeta, sentAt: row.createdAt, zone: zone, src: row.msg, notes: len(notes) > 0}, nil
 }
 
-var zoneName = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
+var zoneName = lazyre.New(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
 
 // localIn is formatSentAtLocal's tryFormat for one zone; ok=false when the
 // zone is not one Go reads as ICU would.
@@ -672,6 +672,15 @@ func storedUsage(rows []effRow, msgs []any) (float64, string, bool, error) {
 		id := msgs[i].(*jsonx.Object).Val("id")
 		idStr, _ := id.(string)
 		if lastIndicator == -1 || i > lastIndicator || (liveTurn != nil && id == liveTurn) {
+			if rawCtx, hasCtx := usage.Get("contextTokens"); hasCtx && rawCtx != nil {
+				ctxTok, ok := rawCtx.(float64)
+				if !ok {
+					return 0, "", false, deferWhy("context tokens not a number")
+				}
+				if ctxTok > 0 {
+					return ctxTok, idStr, true, nil
+				}
+			}
 			if cached > 0 && cached > inN {
 				return inN + cached + out, idStr, true, nil
 			}
@@ -976,6 +985,21 @@ func (s *Service) contextUsage(w http.ResponseWriter, r *http.Request, _ []byte,
 	total, usageMsgID, found, err := storedUsage(rows, msgs)
 	if err != nil {
 		return err
+	}
+	var acpUsed float64
+	var acpInflight, hasACPLive bool
+	if s.ACPLiveContext != nil {
+		if u, inf, ok := s.ACPLiveContext(id, providerID, modelID); ok && u > 0 {
+			acpUsed, acpInflight, hasACPLive = float64(u), inf, true
+		}
+	}
+	if !hasACPLive {
+		if u, ok := gauge.Val("acpContextUsed").(float64); ok && u > 0 {
+			acpUsed, acpInflight, hasACPLive = u, jsonx.Truthy(gauge.Val("acpContextInflight")), true
+		}
+	}
+	if hasACPLive && (acpInflight || !found) {
+		total, usageMsgID, found = acpUsed, "", true
 	}
 	if found && usageMsgID != "" {
 		if baseID, baseEx, ok := contextimages.UsageBaseline(t.Val("metadata")); ok && baseID == usageMsgID {

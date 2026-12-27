@@ -14,7 +14,11 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.Constraints
@@ -132,11 +136,12 @@ fun PersonalStampView(date: Instant) {
  * with it edge to edge.
  */
 @Composable
-fun PersonalBubble(fill: Boolean = false, content: @Composable () -> Unit) {
+fun PersonalBubble(fill: Boolean = false, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Box(Modifier.fillMaxWidth().padding(end = 40.dp), contentAlignment = Alignment.CenterStart) {
         Box(
             (if (fill) Modifier.fillMaxWidth() else Modifier.wrapContentWidth(Alignment.Start))
                 .personalGlass(RoundedCornerShape(20.dp), GlassWeight.Regular, shadow = false, blur = false)
+                .then(modifier)
                 .padding(horizontal = 15.dp, vertical = 10.dp),
         ) {
             CompositionLocalProvider(LocalContentColor provides Theme.Personal.ink) { content() }
@@ -209,7 +214,7 @@ fun PersonalMurmurBubble(active: Boolean, modifier: Modifier = Modifier) {
 
 /** What she says to herself while she works. Short, plain, no pep talk. */
 object PersonalMurmurs {
-    enum class Language { En, Zh, Ja }
+    enum class Language { En, Zh, ZhHant, Ja, Ko }
 
     const val FIRST_DELAY = 2.5
     /** After this she's clearly on something longer; the lines change. */
@@ -217,8 +222,10 @@ object PersonalMurmurs {
 
     fun language(preferred: List<String> = preferredLanguages()): Language {
         val first = preferred.firstOrNull() ?: "en"
+        if (me.yetone.alma.support.L10n.isTraditional(java.util.Locale.forLanguageTag(first.replace('_', '-')))) return Language.ZhHant
         if (first.startsWith("zh")) return Language.Zh
         if (first.startsWith("ja")) return Language.Ja
+        if (first.startsWith("ko")) return Language.Ko
         return Language.En
     }
 
@@ -229,7 +236,9 @@ object PersonalMurmurs {
 
     fun lines(lang: Language, late: Boolean): List<String> = when (lang) {
         Language.Zh -> if (!late) listOf("嗯…", "我看一下", "稍等", "想想…", "让我理一理") else listOf("还在看", "有点绕", "再确认一下", "别急，在弄", "嗯…快了")
+        Language.ZhHant -> if (!late) listOf("嗯…", "我看一下", "稍等", "想想…", "讓我整理一下") else listOf("還在看", "有點複雜", "再確認一下", "別急，在處理了", "嗯…快了")
         Language.Ja -> if (!late) listOf("うーん…", "ちょっと見てみる", "少し待って", "考え中…", "整理してる") else listOf("まだ見てる", "ちょっとややこしい", "もう一回確認", "もう少し", "うん…")
+        Language.Ko -> if (!late) listOf("음…", "한번 볼게", "잠깐만", "생각 중…", "정리하는 중") else listOf("아직 보는 중", "좀 까다롭네", "다시 확인하는 중", "조금만 더", "음… 거의 다 됐어")
         Language.En -> if (!late) listOf("Hmm…", "Let me look", "One sec", "Thinking…", "Sorting it out") else listOf("Still on it", "Bit tricky", "Double-checking", "Hang on", "Hmm, nearly")
     }
 
@@ -300,11 +309,9 @@ fun PersonalTypingBubble(modifier: Modifier = Modifier) {
         LaunchedEffect(Unit) {
             // 60 fps is plenty for three dots; `t` is read only in the
             // draw, so a frame is a redraw, never a recomposition.
-            var start = -1L
-            ambientFrames(Ambient.Move) { n ->
-                if (start < 0) start = n
-                t = (n - start) / 1e9f
-            }
+            // On one clock for all of them, so the bubble that takes over
+            // goes on with the same wave ([typingDotsLeave]).
+            ambientFrames(Ambient.Move) { n -> t = TypingDots.beat(n) }
         }
     }
     val ink = Theme.Personal.ink
@@ -316,18 +323,43 @@ fun PersonalTypingBubble(modifier: Modifier = Modifier) {
                 .clearAndSetSemantics { contentDescription = "Thinking" },
         ) {
             Canvas(Modifier.size(width = TypingDots.WIDTH.dp, height = TypingDots.HEIGHT.dp)) {
-                val px = density
-                for (i in 0 until 3) {
-                    val lift = TypingDots.lift(t, i)
-                    val r = TypingDots.DOT / 2 * px
-                    drawCircle(
-                        ink.copy(alpha = 0.35f + 0.45f * lift),
-                        r,
-                        Offset((TypingDots.DOT / 2 + i * (TypingDots.DOT + TypingDots.GAP)) * px, size.height - r - lift * TypingDots.RISE * px),
-                    )
-                }
+                TypingDots.drawnAt = System.nanoTime()
+                typingDots(ink, t, 1f)
             }
         }
+    }
+}
+
+private fun DrawScope.typingDots(ink: Color, t: Float, alpha: Float) {
+    val px = density
+    for (i in 0 until 3) {
+        val lift = TypingDots.lift(t, i)
+        val r = TypingDots.DOT / 2 * px
+        drawCircle(
+            ink.copy(alpha = (0.35f + 0.45f * lift) * alpha),
+            r,
+            Offset((TypingDots.DOT / 2 + i * (TypingDots.DOT + TypingDots.GAP)) * px, TypingDots.HEIGHT * px - r - lift * TypingDots.RISE * px),
+        )
+    }
+}
+
+/**
+ * On her bubble as it takes over from the dots: they go on in it where they
+ * stood and fade as [arrived] goes from 0 to 1 and the first letters come
+ * up. Cut in one frame, with the bubble coming up from nothing after them,
+ * her reply began with a blink (Discord: fan). Nothing when no dots were
+ * on screen just before.
+ */
+@Composable
+fun Modifier.typingDotsLeave(arrived: () -> Float): Modifier {
+    val had = remember { arrived() < 1f && System.nanoTime() - TypingDots.drawnAt < TypingDots.JUST_NOW_NS }
+    if (!had) return this
+    val ink = Theme.Personal.ink
+    return drawWithContent {
+        drawContent()
+        val left = 1f - 2f * arrived()
+        // Counted from the bottom, which is what the two bubbles share.
+        if (left > 0f) translate(16.dp.toPx(), size.height - (14 + TypingDots.HEIGHT).dp.toPx()) { typingDots(ink, TypingDots.beat(System.nanoTime()), left) }
     }
 }
 
@@ -344,6 +376,13 @@ object TypingDots {
     const val STAGGER = 0.14f
     /** The part of a period a dot spends up. */
     const val UP = 0.42f
+
+    /** When they were last on screen; a slow phone builds the bubble for a while after. */
+    @Volatile var drawnAt = 0L
+    const val JUST_NOW_NS = 600_000_000L
+
+    /** The seconds into the wave at a frame's time. */
+    fun beat(nanos: Long): Float = (nanos / 1_000_000 % (PERIOD * 1_000).toLong()) / 1_000f
 
     /** 0 at rest, 1 at the top of its hop, for dot `i` at `t` seconds. */
     fun lift(t: Float, i: Int): Float {

@@ -133,7 +133,7 @@ export interface GenerateChatResponseOptions {
     fromQuickChat?: boolean;
     // Pre-warmed context captured by the renderer BEFORE QuickChat
     // stole focus. When present, we use this directly and skip the
-    // server-side probe. Mirrors LittleBird's pattern — the window
+    // server-side probe: the window
     // knows what was frontmost before it appeared; we trust it.
     hummingbirdContext?: {
         frontApp: FrontAppContext | null;
@@ -185,6 +185,8 @@ export interface TurnContext {
     /** G7 4.3 step 3 part 3: the send carried a user message (Go's savedUserMessageId is null without one). */
     withUserMessage?: boolean;
     messages: UIMessage[];
+    /** Messages before ephemeralContext / QuickChat screen context injection, used for pre-turn tool/skill/memory analysis. */
+    analysisMessages?: UIMessage[];
     abortController: AbortController;
     workspacePath: string | null;
     workspaceHostId: string | null;
@@ -220,6 +222,8 @@ export interface TurnAttempt {
     /** The turn's model is not confirmed to see images (vision undefined), so any it was sent went on trust. */
     imagesUnconfirmed?: boolean;
     messageStorageId: string | undefined;
+    /** The rows this attempt wrote before steering messages moved it on to `messageStorageId`, oldest first. */
+    earlierBubbleIds?: string[];
     retryReplacementStorageId: string | null;
     activeProviderId: string | undefined;
     /**

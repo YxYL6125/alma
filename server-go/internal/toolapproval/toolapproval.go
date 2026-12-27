@@ -19,7 +19,6 @@ import (
 	"maps"
 	"math/big"
 	"os"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -29,6 +28,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/userwait"
 )
 
@@ -173,6 +173,39 @@ func (d *Dispatcher) Subscribe(fn func(event []byte)) func() {
 	}
 }
 
+// SubscribeWithSnapshot adds a transport listener and returns the show
+// events of the requests pending at that moment, oldest first. Both happen
+// under one lock: a request raised after the snapshot reaches the listener,
+// a resolved one is in neither. A request raised just before the snapshot
+// can be in both, which clients keyed by requestId take as an update.
+func (d *Dispatcher) SubscribeWithSnapshot(fn func(event []byte)) (snapshot [][]byte, unsub func()) {
+	d.mu.Lock()
+	if d.listeners == nil {
+		d.listeners = map[uint64]func([]byte){}
+	}
+	d.nextL++
+	id := d.nextL
+	d.listeners[id] = fn
+	es := make([]*entry, 0, len(d.pending))
+	for _, e := range d.pending {
+		es = append(es, e)
+	}
+	sort.Slice(es, func(i, j int) bool { return es[i].seq < es[j].seq })
+	snapshot = make([][]byte, 0, len(es))
+	for _, e := range es {
+		ev := jsonx.NewObject()
+		ev.Set("type", "show")
+		ev.Set("request", e.request)
+		snapshot = append(snapshot, jsonx.Marshal(ev))
+	}
+	d.mu.Unlock()
+	return snapshot, func() {
+		d.mu.Lock()
+		delete(d.listeners, id)
+		d.mu.Unlock()
+	}
+}
+
 func (d *Dispatcher) emit(event *jsonx.Object, still func() bool) {
 	d.emitMu.Lock()
 	defer d.emitMu.Unlock()
@@ -279,13 +312,13 @@ func jsLower(s string) string {
 
 // destructiveBashRes is DESTRUCTIVE_BASH: commands a thread's Always Allow
 // never covers (Discord: flydreamu2).
-var destructiveBashRes = []*regexp.Regexp{
-	regexp.MustCompile(`\brm\s+(?:[^;&|\n]*\s)?(?:-[a-zA-Z]*[rRf]|--recursive|--force)`),
-	regexp.MustCompile(`\bfind\b[^;&|\n]*\s-delete\b`),
-	regexp.MustCompile(`\bgit\s+(?:[^;&|\n]*\s)?(?:reset\s+(?:[^;&|\n]*\s)?--hard|clean\s+(?:[^;&|\n]*\s)?-[a-zA-Z]*[fdxX]|push\s+(?:[^;&|\n]*\s)?(?:--force|-f\b)|branch\s+(?:[^;&|\n]*\s)?-D\b)`),
-	regexp.MustCompile(`\b(?:sudo|shred|mkfs(?:\.[a-z0-9]+)?)\b`),
-	regexp.MustCompile(`\bdd\s+[^;&|\n]*\bof=`),
-	regexp.MustCompile(`\b(?:rmtree|rimraf)\b`),
+var destructiveBashRes = []*lazyre.Regexp{
+	lazyre.New(`\brm\s+(?:[^;&|\n]*\s)?(?:-[a-zA-Z]*[rRf]|--recursive|--force)`),
+	lazyre.New(`\bfind\b[^;&|\n]*\s-delete\b`),
+	lazyre.New(`\bgit\s+(?:[^;&|\n]*\s)?(?:reset\s+(?:[^;&|\n]*\s)?--hard|clean\s+(?:[^;&|\n]*\s)?-[a-zA-Z]*[fdxX]|push\s+(?:[^;&|\n]*\s)?(?:--force|-f\b)|branch\s+(?:[^;&|\n]*\s)?-D\b)`),
+	lazyre.New(`\b(?:sudo|shred|mkfs(?:\.[a-z0-9]+)?)\b`),
+	lazyre.New(`\bdd\s+[^;&|\n]*\bof=`),
+	lazyre.New(`\b(?:rmtree|rimraf)\b`),
 }
 
 // destructiveBash is isDestructiveBashCommand.

@@ -58,6 +58,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import me.yetone.alma.personal.personalGlass
 import androidx.compose.foundation.horizontalScroll
@@ -82,6 +83,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.content.contentReceiver
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
@@ -118,6 +120,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -232,6 +236,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val softKeyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+    val windowInfo = androidx.compose.ui.platform.LocalWindowInfo.current
 
     var text by remember { mutableStateOf("") }
     // TextFieldState backing BasicTextField so Modifier.contentReceiver
@@ -358,6 +363,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
     // The hold is owned by the zone over the resting field (the focused
     // field's long press selects text, never talks).
     var holdByZone by remember { mutableStateOf(true) }
+    var holdByFieldMic by remember { mutableStateOf(false) }
     // The field holds words said by hold to talk (its Edit): when they are
     // sent, Alma's reply is read out, as it is when letting go sends them.
     var heldWords by remember { mutableStateOf(false) }
@@ -419,11 +425,16 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
     // the mic at the field's end (iOS's micShown).
     val micInField = hold == null && !tapDictating && !handsFree && model.editing == null &&
         !textEmpty
+    // The empty field's own mic, at its end: one tap dictates, with no word
+    // typed first (Discord: watsonldac). Held, it talks and sends as the
+    // field does. Alma's own chat has the big one in Send's place already.
+    val fieldMic = tools && if (hold != null) holdByFieldMic else !tapDictating && !handsFree && model.editing == null && textEmpty
     val showOptimize = hold == null && !tapDictating && !handsFree &&
         (promptOptimizer.isOptimizing || !textBlank && app?.settings?.shows(Feature.PromptOptimize) != false)
     val showOptimizeUndo = hold == null && !tapDictating && !handsFree && promptOptimizer.canUndo
     val trailingAccessoryDp = (if (showOptimize) 30.dp else 0.dp) +
-        (if (showOptimizeUndo) 30.dp else 0.dp)
+        (if (showOptimizeUndo) 30.dp else 0.dp) +
+        (if (fieldMic) 30.dp else 0.dp)
     LaunchedEffect(holdNote) {
         if (holdNote != null) {
             delay(3000)
@@ -646,6 +657,14 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         attachments = attachments.filter { it.id != a.id }
     }
 
+    // A different draft can have an unrelated trigger at the same offset.
+    fun replaceDraft(new: String) {
+        dismissedAtStart = null
+        dismissedSlashStart = null
+        trigger = null
+        text = new
+    }
+
     // Put the thread's unsent text and attachments back into the field.
     fun restoreDraft() {
         val key = draftKey ?: return
@@ -654,7 +673,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         val (plain, refs) = ComposerReferences.unmaterialize(saved)
         justSent = null
         tokens = refs
-        text = plain
+        replaceDraft(plain)
     }
 
     fun cancelEdit() {
@@ -737,7 +756,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         // Typed words fly to their bubble; the send claims the flight for
         // its row. Read before the field and its tokens clear.
         if (!wasEditing && voice == null && files.isEmpty() && tokens.isEmpty() && !reduceMotion && sendFlies(t)) {
-            model.flight.start(t, wordsOrigin.rect)
+            model.flight.start(t, wordsOrigin)
         }
         // A voice input method (Doubao) can still hold its words as
         // composing text; clearing the field alone let it commit them back
@@ -820,6 +839,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         holdSettled = null
         holdStartedAt = android.os.SystemClock.uptimeMillis()
         holdByZone = byZone
+        holdByFieldMic = false
         hold = HoldPhase.Recording
         dictation.start(record = true)
         return true
@@ -889,6 +909,18 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
     // launch), and waits till then. PersonalChat / VoiceChat belong to Alma's
     // own conversation; NewChat focuses the newly opened draft composer.
     val shortcutLifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(app.writeIn, model.threadId) {
+        val asked = app.writeIn?.takeIf { it.threadId == model.threadId } ?: return@LaunchedEffect
+        // The shade is still closing over the page: a keyboard asked for
+        // before the window has the focus doesn't come.
+        if (!asked.expired) kotlinx.coroutines.withTimeoutOrNull(3000) {
+            snapshotFlow { windowInfo.isWindowFocused }.first { it }
+        }
+        if (app.writeIn === asked) app.writeIn = null
+        if (asked.expired) return@LaunchedEffect
+        runCatching { focusRequester.requestFocus() }
+        softKeyboard?.show()
+    }
     LaunchedEffect(app.composerIntent, personalChat, model.draftId) {
         val intent = app.composerIntent ?: return@LaunchedEffect
         if (intent.expired) {
@@ -1130,18 +1162,19 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
             return
         }
         tokens = ComposerReferences.prune(tokens, new)
-        val (opened, closedSlash) = ComposerTrigger.open(new, dismissedSlashStart)
-        dismissedSlashStart = closedSlash
-        var next = opened
-        if (next is ComposerTrigger.At && next.start == dismissedAtStart) next = null
-        // An `@` run that begins with a picked reference's label is that
-        // reference (plus whatever follows it), not a new search — so text
-        // restored for editing, or typed after a pick, keeps the panel closed.
-        if (next is ComposerTrigger.At) {
-            val q = next.query
-            if (tokens.any { q == it.label || q.startsWith(it.label + " ") }) next = null
+        // Only what is before the caret: a blank being filled in has the rest
+        // of its prompt after it. A selected blank is no place to look, and
+        // text the field doesn't hold yet ends with the caret.
+        val caret = fieldState.selection
+        val head = when {
+            fieldState.text.toString() != new -> new
+            !caret.collapsed -> ""
+            else -> new.substring(0, caret.end)
         }
-        if (next !is ComposerTrigger.At) dismissedAtStart = null
+        val (opened, closedSlash) = ComposerTrigger.open(head, dismissedSlashStart)
+        dismissedSlashStart = closedSlash
+        val (next, closedAt) = ComposerTrigger.openAt(opened, dismissedAtStart, tokens.map { it.label })
+        dismissedAtStart = closedAt
         if (next != trigger) trigger = next
         when (next) {
             is ComposerTrigger.Slash -> loadCatalog()
@@ -1170,31 +1203,59 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         searching = false
     }
 
-    // Replace the run the trigger covers (from its `/` or `@` to the end).
+    // Text and selection as one edit: the collector that brings `text` to the
+    // field puts the caret at the end, and does nothing when the field holds
+    // the text already.
+    fun fill(new: String, selected: TextRange) {
+        text = new
+        lastEmittedText = new
+        fieldState.edit {
+            replace(0, length, new)
+            selection = selected
+        }
+    }
+
+    // A pick with text behind it: the caret goes between the two.
+    fun putBefore(tail: String, head: String) {
+        if (tail.isEmpty()) text = head else fill(ComposerTrigger.join(head, tail), TextRange(head.length))
+    }
+
+    // Replace the run the trigger covers (from its `/` or `@` to the caret).
     fun replaceRun(replacement: String) {
-        val t = trigger ?: return
-        text = text.substring(0, min(t.start, text.length)) + replacement
+        val (head, tail) = (trigger ?: return).around(text)
+        putBefore(tail, head + replacement)
     }
 
     fun pickSkill(skill: SkillInfo) {
         Haptics.selection()
-        val t = trigger
-        val base = if (t == null) text else text.substring(0, min(t.start, text.length))
-        text = if (ComposerSkills.contains(base, skill)) {
-            ComposerSkills.remove(base, skill)
-        } else {
-            val sep = if (base.isEmpty() || base.last().isWhitespace()) "" else " "
-            base + sep + ComposerSkills.token(skill) + " "
-        }
+        val (base, tail) = trigger?.around(text) ?: (text to "")
+        val (head, rest) = ComposerSkills.toggle(skill, base, tail)
+        putBefore(rest, head)
         app.scope.launch { model.toggleSkill(skill.id) }
     }
 
-    // A saved prompt is sent as the message, as the desktop does.
+    // A saved prompt is sent as the message. One with a {{blank}} stays in
+    // the field, its first blank selected to type over, as on the desktop
+    // (Discord: IceCodeNew). So does one picked inside a draft: what follows
+    // the caret may have blanks of its own.
     fun pickPrompt(prompt: PromptInfo) {
+        // The list closes with the pick; a second tap while it slides away
+        // would send the draft with its blank unfilled.
+        val run = trigger ?: return
         Haptics.selection()
-        replaceRun(prompt.content)
-        trigger = null
-        primaryAction()
+        val picked = PickedPrompt(prompt, text, run)
+        tokens = tokens + picked.references.filter { it !in tokens }
+        trigger = picked.run
+        closeTrigger()
+        val blank = picked.blank
+        if (blank == null) {
+            text = picked.text
+            primaryAction()
+            return
+        }
+        fill(blank.text, blank.range)
+        runCatching { focusRequester.requestFocus() }
+        softKeyboard?.show()
     }
 
     // A plugin's command runs on the computer; what is typed stays, as on the desktop.
@@ -1348,7 +1409,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
             // The words put here on purpose are not a keyboard's echo.
             justSent = null
             tokens = refs
-            text = plain
+            replaceDraft(plain)
             runCatching { focusRequester.requestFocus() }
         }
     }
@@ -1363,10 +1424,10 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
         justSent = null
         if (text.isBlank()) {
             tokens = refs
-            text = plain
+            replaceDraft(plain)
         } else {
             tokens = tokens + refs
-            text = plain + "\n" + text
+            replaceDraft(plain + "\n" + text)
         }
         // The files are back with the words; a photo's chip is drawn from its
         // data off the main thread and lands in the chip already there.
@@ -1564,7 +1625,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                         val s = ComposerHistory.alma.step(model.threadId, older = up, text = text) ?: return@historySwipe
                         Haptics.selection()
                         justSent = null
-                        text = s
+                        replaceDraft(s)
                     },
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -1583,6 +1644,16 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                 val marks = rememberComposerMarks(fieldState) { ComposerMarks.chatPieces(it, tokens, skillNames) }
                 BasicTextField(
                     state = fieldState,
+                    inputTransformation = remember {
+                        InputTransformation {
+                            // Replacing the marker starts a new run. Editing its query doesn't.
+                            for (i in 0 until changes.changeCount) {
+                                val replaced = changes.getOriginalRange(i)
+                                if (dismissedAtStart?.let { it in replaced } == true) dismissedAtStart = null
+                                if (dismissedSlashStart?.let { it in replaced } == true) dismissedSlashStart = null
+                            }
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().padding(end = trailingAccessoryDp)
                         .alpha(if (hold == null) 1f else 0f).focusRequester(focusRequester)
                         .contentReceiver(imageReceiver)
@@ -1648,7 +1719,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                 }
                 // Words in the field: quiet monochrome prompt optimize + undo
                 // right beside the mic at the field's end.
-                if (showOptimize || showOptimizeUndo) {
+                if (showOptimize || showOptimizeUndo || fieldMic) {
                     Row(
                         Modifier.align(Alignment.BottomEnd),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1660,7 +1731,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                                         Haptics.selection()
                                         promptOptimizer.popUndo()?.let { (orig, origTokens) ->
                                             tokens = origTokens
-                                            text = orig
+                                            replaceDraft(orig)
                                         }
                                     }
                                     .semantics { contentDescription = L10n.tr("Undo optimization") },
@@ -1687,7 +1758,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                                             currentText = { text },
                                             apply = { optimized, nextTokens ->
                                                 tokens = nextTokens
-                                                text = optimized
+                                                replaceDraft(optimized)
                                             },
                                         )
                                     }
@@ -1702,6 +1773,32 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                                     Sym("sparkles", sysFont(15), Theme.Personal.ink.copy(alpha = 0.55f))
                                 }
                             }
+                        }
+                        if (fieldMic) {
+                            fun dictate() {
+                                Haptics.impact(Haptics.Impact.Light)
+                                focusManager.clearFocus()
+                                startTapDictation()
+                            }
+                            Box(
+                                Modifier.size(30.dp, 24.dp).testTag("composerFieldMic")
+                                    .holdToTalkZone(
+                                        onTap = ::dictate,
+                                        onBegin = { beginHold(byZone = true).also { holdByFieldMic = it } },
+                                        onMove = ::aimHold,
+                                        onRelease = ::endHold,
+                                        onInterrupted = ::interruptHold,
+                                    )
+                                    // A node of its own: the field around it
+                                    // merges what it holds, and TalkBack
+                                    // would never find the mic.
+                                    .semantics(mergeDescendants = true) {
+                                        contentDescription = L10n.tr("Dictate")
+                                        role = androidx.compose.ui.semantics.Role.Button
+                                        onClick { dictate(); true }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) { if (hold == null) Sym("mic", sysFont(15), Theme.Personal.ink.copy(alpha = 0.55f)) }
                         }
                     }
                 }
@@ -1755,7 +1852,7 @@ fun ComposerView(model: ThreadModel, more: () -> List<MenuItem> = { emptyList() 
                 )
                 BackHandler(enabled = attachMenu.open) { attachMenu.dismiss() }
                 if (showModelPicker) {
-                    ModelPickerView(model.thread?.id, model.thread?.model, model.thread?.reasoningEffort, model.thread?.fastMode) { showModelPicker = false }
+                    ModelPickerView(model.thread?.id, model.thread?.model, model.thread?.reasoningEffort, model.thread?.speed) { showModelPicker = false }
                 }
                 desktop?.let { d -> ComputerSheet(d) { desktop = null } }
             }

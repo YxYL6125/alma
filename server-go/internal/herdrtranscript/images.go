@@ -6,8 +6,9 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sync"
+
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // ImagePrefix is HERDR_IMAGE_PREFIX.
@@ -27,7 +28,11 @@ type ImageStore struct {
 	Dir  string
 	mu   sync.Mutex
 	seen map[string]bool
+	// noted: nothing is written, a picture only gets a name (Words).
+	noted bool
 }
+
+var notedImages = &ImageStore{noted: true}
 
 // NewImageStore is `new HerdrImageStore(dir)`.
 func NewImageStore(dir string) *ImageStore { return &ImageStore{Dir: dir, seen: map[string]bool{}} }
@@ -60,7 +65,7 @@ func (s *ImageStore) imageRaw(raw []byte, mediaType string) *Image {
 	return &Image{URL: ImagePrefix + name, MediaType: mediaType}
 }
 
-var canonicalB64 = regexp.MustCompile(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2,3})?$`)
+var canonicalB64 = lazyre.New(`^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=|[A-Za-z0-9+/]{2,3})?$`)
 
 // Put stores an image and returns its name, "" for none (an unknown media
 // type or a write that failed).
@@ -68,6 +73,9 @@ func (s *ImageStore) Put(b64, mediaType string) string {
 	ext, ok := imageExt[mediaType]
 	if !ok {
 		return ""
+	}
+	if s.noted {
+		return "noted." + ext
 	}
 	sum := sha256.Sum256([]byte(b64))
 	name := hex.EncodeToString(sum[:])[:32] + "." + ext
@@ -132,6 +140,9 @@ func (s *ImageStore) PutRaw(raw []byte, mediaType string) string {
 	if !ok || len(raw) == 0 || len(raw) > maxBlobImageBytes {
 		return ""
 	}
+	if s.noted {
+		return "noted." + ext
+	}
 	sum := sha256.Sum256(raw)
 	name := hex.EncodeToString(sum[:])[:32] + "." + ext
 	s.mu.Lock()
@@ -185,7 +196,7 @@ func trimPad(s string) string {
 	return s
 }
 
-var reImageName = regexp.MustCompile(`^[0-9a-f]{32}\.(png|jpg|gif|webp)$`)
+var reImageName = lazyre.New(`^[0-9a-f]{32}\.(png|jpg|gif|webp)$`)
 
 // File is the file for a name this store hands out, "" for anything else.
 func (s *ImageStore) File(name string) string {

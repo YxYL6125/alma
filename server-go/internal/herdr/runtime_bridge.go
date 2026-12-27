@@ -9,10 +9,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 )
 
@@ -20,7 +20,7 @@ import (
 // phone's own timeout decides.
 const phoneRPCTimeout = 10 * time.Minute
 
-var readOnlyRPC = regexp.MustCompile(`\.(read|get|list)$`)
+var readOnlyRPC = lazyre.New(`\.(read|get|list)$`)
 
 // typedFolder is files.ts withTypedFolder: the folder another device typed
 // for a new workspace or tab, as this computer names it (`~/app` under
@@ -54,6 +54,25 @@ func typedFolder(method string, params any, home string, ps pathStyle, wsl func(
 	return out
 }
 
+// folderElsewhere is whether a call's folder is on another of Herdr Core's
+// machines: "~" there is its home, not this computer's.
+func (r *Runtime) folderElsewhere(method string, params any) bool {
+	p, _ := params.(*jsonx.Object)
+	switch method {
+	case "workspace.create":
+		m, _ := strAt(p, MachineParam)
+		return m != ""
+	case "tab.create":
+		ws, _ := strAt(p, "workspace_id")
+		if ws == "" || r.Router == nil {
+			return false
+		}
+		_, machine, _ := r.Router.WorkspaceFolder(ws, nil)
+		return machine != ""
+	}
+	return false
+}
+
 // PhoneCall is herdrPhoneCall: one call a client made through POST
 // /api/herdr/rpc (the method already allowed), its answer, and what runs
 // once it is sent (after; nil for none).
@@ -61,7 +80,10 @@ func (r *Runtime) PhoneCall(method string, params any) (status int, body *jsonx.
 	if params == nil {
 		params = jsonx.NewObject()
 	}
-	result, err := r.Calls.Call(method, typedFolder(method, params, r.o.Home, hostPaths(), hostDir), phoneRPCTimeout)
+	if !r.folderElsewhere(method, params) {
+		params = typedFolder(method, params, r.o.Home, hostPaths(), hostDir)
+	}
+	result, err := r.Calls.Call(method, params, phoneRPCTimeout)
 	if err != nil {
 		var e *RPCError
 		if !errors.As(err, &e) {
@@ -161,6 +183,15 @@ func (r *Runtime) RuntimePins() PinsChanged {
 func (r *Runtime) RuntimeGroups() GroupsChanged {
 	return func(_ context.Context, groups map[string]ThreadGroup) error {
 		r.Hub.Notify(obj("type", "groups", "groups", groupsToJSON(groups)))
+		return nil
+	}
+}
+
+// RuntimeLater is LaterChanged on the runtime: the clients on /ws/herdr hear
+// the updated tab→untilMs map.
+func (r *Runtime) RuntimeLater() LaterChanged {
+	return func(_ context.Context, tabs map[string]int64) error {
+		r.Hub.Notify(obj("type", "later", "tabs", laterToJSON(tabs)))
 		return nil
 	}
 }

@@ -7,10 +7,10 @@ package turnprep
 // to Go's own analyses.
 
 import (
-	"regexp"
 	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/memplatform"
 )
 
@@ -57,7 +57,7 @@ type AnalysesInputs struct {
 	RelayConnected bool
 }
 
-var idTag = regexp.MustCompile(`\[id:([0-9]+)\]`)
+var idTag = lazyre.New(`\[id:([0-9]+)\]`)
 
 // messageText is extractTextFromUIMessage; ok=false where it throws.
 func messageText(m *jsonx.Object) (string, bool) {
@@ -162,11 +162,7 @@ func AnalysesSections(in AnalysesInputs) (*jsonx.Object, string) {
 	if keys, isArr := in.ToolKeys.([]any); isArr && len(keys) == 1 && keys[0] == AutoToolSelection {
 		autoTool = true
 	}
-	def, isStr := "auto", true
-	if in.DefaultSelection != nil {
-		def, isStr = in.DefaultSelection.(string)
-	}
-	autoSkill := in.ThreadSkillIDs == AutoSkillSelection || (in.ThreadSkillIDs == nil && isStr && def == "auto")
+	autoSkill := AutoSkills(in.ThreadSkillIDs, in.DefaultSelection)
 	if in.HasThread && in.Cron {
 		autoTool, autoSkill = false, false
 	}

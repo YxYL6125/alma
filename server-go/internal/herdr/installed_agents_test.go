@@ -92,7 +92,7 @@ func TestInstalledAgentsProbe(t *testing.T) {
 
 	src := readNodeSource(t, "installed-agents.ts")
 	for _, line := range []string{
-		"export const HERDR_AGENT_KINDS = ['claude', 'codex', 'pi', 'omp', 'amp', 'opencode', 'devin', 'agy', 'grok'] as const;",
+		"export const HERDR_AGENT_KINDS = ['claude', 'codex', 'pi', 'omp', 'amp', 'opencode', 'devin', 'hermes', 'agy', 'grok'] as const;",
 		"const TTL_MS = 60_000;",
 		"const SHELL_TIMEOUT_MS = 6_000;",
 		"const MARK = '@@alma-agent:';",
@@ -229,5 +229,32 @@ func TestInstalledAgentsRoute(t *testing.T) {
 		if !strings.Contains(idx, line) {
 			t.Errorf("index.ts no longer has %q", line)
 		}
+	}
+}
+
+// An agent installed while Alma runs is found although its folder is only in
+// Windows' PATH as it is now, not in the one Alma was started with
+// (alma-releases #1086: Hubery0228).
+func TestAnAgentInstalledSinceWindowsAlmaStarted(t *testing.T) {
+	old, codex := binDir(t, 0o755, "claude.exe"), binDir(t, 0o755, "codex.exe")
+	fresh := old
+	ia := NewInstalledAgents(InstalledAgentsOptions{GOOS: "windows", Home: t.TempDir(),
+		Getenv: func(k string) string {
+			if strings.EqualFold(k, "path") {
+				return old
+			}
+			return ""
+		},
+		Environ:   func() []string { return []string{"Path=" + old} },
+		FreshPath: func() string { return fresh },
+		Run:       func(context.Context, string, []string, string, []string) string { return "" },
+	})
+	if got := ia.Kinds(); !reflect.DeepEqual(got, []string{"claude"}) {
+		t.Fatal(got)
+	}
+	fresh = codex + ";" + old
+	ia.Forget()
+	if got := ia.Kinds(); !reflect.DeepEqual(got, []string{"claude", "codex"}) {
+		t.Fatal(got)
 	}
 }

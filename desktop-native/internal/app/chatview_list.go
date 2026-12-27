@@ -72,10 +72,16 @@ func (a *App) cvScrollButtonInner(c *ui.Context, p *theme.Palette, ts *threadSta
 	}
 	// Clean translucent surface without BackdropBlur so scrolling under the
 	// follow-bottom button avoids Metal encoder splits and offscreen blur passes.
-	b.Background(bg).Border(1, border).Shadow(0, 25, 50, -12, ui.RGBA(0, 0, 0, 0.25))
 	sc := float32(1)
 	if hovered {
 		sc = 1.1
+	}
+	if o := w3Cur.poi; o != nil { // flat and square, the accent on hover
+		bg, fg = o.button(hovered, b.Pressed())
+		b.Background(bg).Border(1, o.t.frame).ForceRadius(0)
+		sc = 1
+	} else {
+		b.Background(bg).Border(1, border).Shadow(0, 25, 50, -12, ui.RGBA(0, 0, 0, 0.25))
 	}
 	if sc = fadeValue(b, cvScaleKey{}, sc, cvBtnDur); sc != 1 {
 		b.TransformOrigin(0.5, 0.5).Scale(sc, sc)
@@ -227,7 +233,7 @@ func cvBuildTurns(msgs []api.Message, srv []api.ThreadTurn, turns []cvTurn, ids 
 		if role == "user" || cur < 0 {
 			t := cvTurn{msg: i, length: len(text)}
 			if role == "user" {
-				t.title = text
+				t.title = relayShown(text) // relay_note.go
 			} else {
 				t.body = text
 				lead = true
@@ -274,7 +280,7 @@ func cvBuildTurns(msgs []api.Message, srv []api.ThreadTurn, turns []cvTurn, ids 
 				continue
 			}
 			text := strings.TrimSpace(x.Text)
-			turns = append(turns, cvTurn{msg: -1, title: text, length: len(text)})
+			turns = append(turns, cvTurn{msg: -1, title: relayShown(text), length: len(text)})
 			ids = append(ids, x.ID)
 		}
 	}

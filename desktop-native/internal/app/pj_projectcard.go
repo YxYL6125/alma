@@ -3,7 +3,6 @@ package app
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -11,6 +10,7 @@ import (
 
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -143,8 +143,8 @@ func (a *App) pjCardLoadOpts() {
 	}()
 }
 
-var pjMcpRe = regexp.MustCompile(`[^a-z0-9-]+`)
-var pjDashRe = regexp.MustCompile(`-+`)
+var pjMcpRe = lazyre.New(`[^a-z0-9-]+`)
+var pjDashRe = lazyre.New(`-+`)
 
 // pjMcpPrefix is mcpServerToolPrefix.
 func pjMcpPrefix(id string) string {
@@ -357,8 +357,8 @@ func (a *App) pjResolveProposal(accept bool) {
 }
 
 var (
-	pjThreadURI  = regexp.MustCompile(`^alma://thread/([^/]+)`)
-	pjMessageURI = regexp.MustCompile(`^alma://message/([^/]+)/`)
+	pjThreadURI  = lazyre.New(`^alma://thread/([^/]+)`)
+	pjMessageURI = lazyre.New(`^alma://message/([^/]+)/`)
 )
 
 func (a *App) pjOpenURI(c *ui.Context, uri string) {
@@ -897,14 +897,6 @@ func (a *App) pjConfigEditor(c *ui.Context, p *theme.Palette) {
 				}
 			})
 		})
-		ui.Row(c).Justify(ui.End).Gap(6.5).Children(func() {
-			if pjOutlineSm(c.Key("cancel"), p, nil, T("projectCard.cancel", "Cancel"), st.cfgSaving).Clicked() {
-				st.cfgEditing = false
-			}
-			if pjPrimarySmIcon(c.Key("save"), p, nil, T("projectCard.saveConfig", "Save configuration"), st.cfgSaving).Clicked() {
-				a.pjCfgSave()
-			}
-		})
 	})
 }
 
@@ -919,6 +911,15 @@ func (a *App) pjCardFooter(c *ui.Context, p *theme.Palette) {
 			}
 		}
 		ui.Spacer(c)
+		if st.cfgEditing {
+			if pjOutlineSm(c.Key("cancel"), p, nil, T("projectCard.cancel", "Cancel"), st.cfgSaving).Height(swControlH).Padding(0, 13).Radius(radiusXl).Clicked() {
+				st.cfgEditing = false
+			}
+			if pjPrimaryBtn(c.Key("saveConfig"), p, T("projectCard.saveConfig", "Save configuration"), st.cfgSaving, st.cfgSaving, false).Clicked() {
+				a.pjCfgSave()
+			}
+			return
+		}
 		if pjOutlineSm(c.Key("close"), p, nil, T("projectCard.close", "Close"), false).Height(swControlH).Padding(0, 13).Radius(radiusXl).Clicked() {
 			a.pjCardClose()
 		}

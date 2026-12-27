@@ -469,7 +469,7 @@ func TestSleepMirrorsNode(t *testing.T) {
 	src := readNodeSource(t, "sleep.ts")
 	for _, want := range []string{
 		"export const WOKEN_CARRY_MS = 60_000;",
-		"const AGENT_ONLY_TITLE = /^(claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|grok|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|\\/.*|[a-z]:\\\\.*|.*\\.exe( .*)?)$/i;",
+		"const AGENT_ONLY_TITLE = /^(claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|hermes|grok|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|\\/.*|[a-z]:\\\\.*|.*\\.exe( .*)?)$/i;",
 		"if (!pane.agent || pane.agent !== w.agent || now - w.at > WOKEN_CARRY_MS) {",
 		"if (w.agent_session.value && (!live || (!trustLive && live !== w.agent_session.value))) out.agent_session = { ...w.agent_session };",
 		"if (w.terminal_title && (!title || AGENT_ONLY_TITLE.test(title))) out.terminal_title_stripped = w.terminal_title;",
@@ -482,7 +482,7 @@ func TestSleepMirrorsNode(t *testing.T) {
 		"export const FOLLOWED_AWAKE_MS = 60 * 60_000;",
 		"const WAKING_METHODS = new Set(['agent.prompt', 'pane.send_text', 'pane.send_keys', 'pane.send_input', 'agent.send_keys', 'pane.run']);",
 		"const m = /^\\s*(\\d+)\\s+(\\d+)\\s+([\\d:-]+)\\s+(.*)$/.exec(line);",
-		"const HELPER = /\\bmcp\\b|mcp[-_]server|[-_]mcp\\b|language[-_]server|\\blsp\\b|caffeinate|statusline|code-mode-host|cua_node/i;",
+		"const HELPER = /\\bmcp\\b|mcp[-_]server|[-_]mcp\\b|language[-_]server|\\blsp\\b|caffeinate|statusline|code-mode-host|cua_node|fsmonitor--daemon run/i;",
 		"const WORKER = /__omp_worker_(?!subagent)|ipykernel/;",
 		"const SUBAGENT = /__omp_worker_subagent/;",
 		"const helper = underHelper || HELPER.test(c.command) || c.age > agent.age - graceS;",

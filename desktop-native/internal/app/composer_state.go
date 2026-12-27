@@ -3,10 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,18 +16,30 @@ import (
 
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/ledger"
 	"github.com/yetone/alma/desktop-native/internal/sidecar"
 )
 
-// cmpAuto is AUTO_TOOL_SELECTION / AUTO_SKILL_SELECTION.
-const cmpAuto = "__auto__"
+// cmpAuto is AUTO_TOOL_SELECTION, the tools' marker for auto. cmpSkillAuto
+// is AUTO_SKILL_SELECTION, the skills' own: the server picks skills for a
+// chat only when it finds this one (postmortem 576).
+const (
+	cmpAuto      = "__auto__"
+	cmpSkillAuto = "__auto_skill__"
+)
 
 // cmpState is everything the composer keeps between frames. Selections
 // are keyed by thread id, "" being the new-chat composer on home, as
 // Chat.tsx's per-thread session state and Main.tsx's local state.
 type cmpState struct {
 	ready bool
+
+	expand cmpExpandState // the opened composers (composer_expand.go)
+	// hdcEdit is the herdr composer editing a sent message that had the
+	// keyboard last frame, for the window's Esc (hdc_resend.go).
+	hdcEdit *hdcDraft
+
 	marks cmpMarks // the draft's links (cmp_marks.go)
 
 	// /api/models with capabilities (a.models only has the names).
@@ -66,6 +78,7 @@ type cmpState struct {
 
 	effort      map[string]string // explicit choices; "" key = home
 	fast        map[string]*bool
+	ultra       map[string]bool // Fast raised to Ultrafast; counts beside a choice in fast
 	tools       map[string]*cmpSel
 	skills      map[string]*cmpSel
 	mcp         map[string][]string
@@ -73,6 +86,7 @@ type cmpState struct {
 
 	lastEffort string
 	lastFast   *bool
+	lastUltra  bool
 	prefsRead  bool
 
 	mcpServers   []api.MCServer
@@ -205,6 +219,7 @@ func (a *App) cmpInit() {
 	s.atts = map[string][]*cmpAtt{}
 	s.effort = map[string]string{}
 	s.fast = map[string]*bool{}
+	s.ultra = map[string]bool{}
 	s.tools = map[string]*cmpSel{}
 	s.skills = map[string]*cmpSel{}
 	s.mcp = map[string][]string{}
@@ -232,6 +247,7 @@ func cmpPrefsPath() string {
 type cmpPrefs struct {
 	LastReasoningEffort string `json:"lastReasoningEffort,omitempty"`
 	LastFastMode        *bool  `json:"lastFastMode,omitempty"`
+	LastUltrafast       bool   `json:"lastUltrafast,omitempty"`
 }
 
 func (a *App) cmpReadPrefs() {
@@ -257,6 +273,7 @@ func (a *App) cmpReadPrefs() {
 		}
 	}
 	s.lastFast = pr.LastFastMode
+	s.lastUltra = pr.LastUltrafast
 }
 
 // cmpReadPrefs ends here for this computer; a remote chat then starts at
@@ -279,7 +296,7 @@ func (a *App) cmpWritePrefs() {
 		}
 		eff = r.cmp.lastEffort
 	}
-	pr := cmpPrefs{LastReasoningEffort: eff, LastFastMode: a.cmp.lastFast}
+	pr := cmpPrefs{LastReasoningEffort: eff, LastFastMode: a.cmp.lastFast, LastUltrafast: a.cmp.lastUltra}
 	w := &cmpPrefsW
 	w.Lock()
 	w.seq++
@@ -476,6 +493,12 @@ func (a *App) cmpEnabledMCP() []string {
 // sends to ("" when none, or not known yet).
 func (a *App) cmpSkillsWorkspacePath() string {
 	key := a.current
+	if ref := a.ux34RefOf(key); ref != nil && ux34IsDraftKey(key) {
+		if ref.Away {
+			return ""
+		}
+		return ref.Cwd
+	}
 	if pid, ok := ux34DraftParent(key); ok {
 		key = pid // a side chat not sent yet branches off its thread, project included
 	}
@@ -500,7 +523,8 @@ func cmpParseSel(raw json.RawMessage) *cmpSel {
 	}
 	var str string
 	if json.Unmarshal(raw, &str) == nil {
-		if str == cmpAuto {
+		// Chats made before the skills' marker was right hold the tools' one.
+		if str == cmpAuto || str == cmpSkillAuto {
 			return &cmpSel{auto: true}
 		}
 		return nil
@@ -528,8 +552,8 @@ func (a *App) cmpTools(key string) cmpSel {
 	if s := a.cmp.tools[key]; s != nil {
 		return *s
 	}
-	if parentID, ok := ux34DraftParent(key); ok {
-		return a.cmpTools(parentID)
+	if base, ok := ux34DraftBase(key); ok {
+		return a.cmpTools(base)
 	}
 	if d := a.cmpThreadData(key); d != nil {
 		if s := cmpParseSel(d.Tools); s != nil {
@@ -543,8 +567,8 @@ func (a *App) cmpSkills(key string) cmpSel {
 	if s := a.cmp.skills[key]; s != nil {
 		return *s
 	}
-	if parentID, ok := ux34DraftParent(key); ok {
-		return a.cmpSkills(parentID)
+	if base, ok := ux34DraftBase(key); ok {
+		return a.cmpSkills(base)
 	}
 	if d := a.cmpThreadData(key); d != nil {
 		if s := cmpParseSel(d.SkillIDs); s != nil {
@@ -584,6 +608,24 @@ func cmpSelJSON(s cmpSel) any {
 	return s.ids
 }
 
+// cmpSkillSelJSON is a skills selection as a thread's skillIds holds it.
+func cmpSkillSelJSON(s cmpSel) any {
+	if s.auto {
+		return cmpSkillAuto
+	}
+	return cmpSelJSON(s)
+}
+
+// cmpNewChatSkillIDs is the skillIds a new chat starts with. ok is false
+// when it takes none: under the "all" default nothing was chosen, and the
+// server goes by the setting.
+func (a *App) cmpNewChatSkillIDs() (ids any, ok bool) {
+	if a.cmp.skills[""] == nil && a.settingAt("chat.defaultSkillSelection") == "all" {
+		return nil, false
+	}
+	return cmpSkillSelJSON(a.cmpSkills("")), true
+}
+
 func (a *App) cmpSetTools(key string, s cmpSel) {
 	if !s.auto {
 		var builtIn, mcp []string
@@ -602,7 +644,7 @@ func (a *App) cmpSetTools(key string, s cmpSel) {
 
 func (a *App) cmpSetSkills(key string, s cmpSel) {
 	a.cmp.skills[key] = &s
-	a.cmpPatchThread(key, map[string]any{"skillIds": cmpSelJSON(s)})
+	a.cmpPatchThread(key, map[string]any{"skillIds": cmpSkillSelJSON(s)})
 }
 
 func (a *App) cmpSetCompactView(key string, v bool) {
@@ -715,8 +757,8 @@ func cmpClampEffort(e string, allowed []string) string {
 func (a *App) cmpEffort(key string, m *api.CmpModel) string {
 	e, ok := a.cmp.effort[key]
 	if !ok {
-		if parentID, ok := ux34DraftParent(key); ok {
-			return a.cmpEffort(parentID, m)
+		if base, ok := ux34DraftBase(key); ok {
+			return a.cmpEffort(base, m)
 		}
 		if key == "" {
 			e = a.cmp.lastEffort
@@ -746,8 +788,8 @@ func (a *App) cmpFastSet(key string) *bool {
 	if v := a.cmp.fast[key]; v != nil {
 		return v
 	}
-	if parentID, ok := ux34DraftParent(key); ok {
-		return a.cmpFastSet(parentID)
+	if base, ok := ux34DraftBase(key); ok {
+		return a.cmpFastSet(base)
 	}
 	if key == "" {
 		return a.cmp.lastFast
@@ -767,24 +809,7 @@ func (a *App) cmpFast(key string, m *api.CmpModel) bool {
 	return m != nil && m.Capabilities.DefaultServiceTier == "priority"
 }
 
-func (a *App) cmpSetFast(key string, v bool) {
-	a.cmp.fast[key] = &v
-	a.cmp.lastFast = &v
-	if key != "" {
-		if ts := a.states[key]; ts != nil && ts.data != nil {
-			next := *ts.data
-			b := v
-			next.FastMode = &b
-			ts.data = &next
-		}
-		if t := a.threadByID(key); t != nil {
-			b := v
-			t.FastMode = &b
-		}
-	}
-	a.cmpWritePrefs()
-	a.cmpPatchThread(key, map[string]any{"fastMode": v})
-}
+func (a *App) cmpSetFast(key string, v bool) { a.cmpSetSpeed(key, v, false) }
 
 // ---- incognito ----
 
@@ -849,8 +874,8 @@ func (a *App) cmpSetIncognito(key string, v bool) {
 
 // ---- submit ----
 
-var cmpSkillToken = regexp.MustCompile(`<([^>\n]+)>`)
-var cmpHiddenCtx = regexp.MustCompile(`(?s)<appshot\b[^>]*>.*?</appshot>|<picked-element\b[^>]*>.*?</picked-element>`)
+var cmpSkillToken = lazyre.New(`<([^>\n]+)>`)
+var cmpHiddenCtx = lazyre.New(`(?s)<appshot\b[^>]*>.*?</appshot>|<picked-element\b[^>]*>.*?</picked-element>`)
 
 // cmpSlashSkills is slashSelectedSkills: the enabled skills named by
 // <name> tokens, in order, once each.
@@ -915,7 +940,7 @@ func (a *App) cmpCanSubmit(key, text string) bool {
 	if a.cmp.submitting || a.pickModel() == "" {
 		return false
 	}
-	if pid, ok := ux34DraftParent(key); ok && ux34Busy[pid] {
+	if ux34IsDraftKey(key) && ux34Busy[key] {
 		return false
 	}
 	if strings.TrimSpace(text) != "" || a.x1QuoteFor(key) { // a file quote sends alone (tk_quote.go); not from home (x1_quote.go)
@@ -1135,14 +1160,7 @@ func (a *App) cmpPayload(key string, parts []api.Part, meta map[string]any) map[
 	if v := a.cmpFastSet(key); v != nil {
 		payload["fastMode"] = *v
 	}
-	// ux34_side_chat.go: a side question reads to answer and runs nothing —
-	// no shell, no edits, no MCP (electron/readOnlyTurn.ts gates it too) —
-	// unless its "Can run commands" switch is on.
-	if ux34Of(key) != nil && !a.ux34CanRun(key) {
-		payload["readOnly"] = true
-		payload["tools"] = []string{"Read", "Grep", "Glob"}
-		payload["enabledMCPServerIds"] = []string{}
-	}
+	a.ux34Restrict(key, payload) // ux34_side_agent.go: a side question reads
 	return payload
 }
 
@@ -1192,15 +1210,18 @@ func (a *App) cmpSend(key, typ, text string, atts []*cmpAtt, onErr func(error)) 
 			a.generating = map[string]bool{}
 		}
 		a.generating[key] = true
+		ux50Since[key] = time.Now() // the server's echo finds it generating already
 		ts.lastStreamAt = time.Now()
 	}
+	send := a.ux34Sender(key, sock, typ, payload) // ux34_side_agent.go
 	go func() {
-		if err := sock.Send(a.ctx, typ, payload); err != nil {
+		if err := send(); err != nil {
 			a.update(func() {
 				// The bubble never reached the server: removal with proof.
 				a.removeMessages(ts, []string{oid}, "rollback")
 				if !wasGenerating && typ == "generate_response" {
 					delete(a.generating, key)
+					delete(ux50Since, key)
 				}
 				if onErr != nil {
 					onErr(err)
@@ -1219,7 +1240,7 @@ func (a *App) cmpSend(key, typ, text string, atts []*cmpAtt, onErr func(error)) 
 					}
 					a.cmp.atts[key] = append([]*cmpAtt(nil), atts...)
 				}
-				a.showToast("Couldn't send: " + err.Error())
+				a.sendFailedToast(err)
 			})
 			return
 		}
@@ -1235,15 +1256,18 @@ func (a *App) cmpCreateAndSend(text string, atts []*cmpAtt) {
 	m := a.cmpModel(model)
 	patch := map[string]any{
 		"isIncognito":      a.incognito,
-		"skillIds":         cmpSelJSON(a.cmpSkills("")),
 		"tools":            cmpSelJSON(a.cmpTools("")),
 		"toolsCompactView": a.cmpCompactView(""),
 		"reasoningEffort":  a.cmpEffort("", m),
 	}
+	if ids, ok := a.cmpNewChatSkillIDs(); ok {
+		patch["skillIds"] = ids
+	}
 	if v := a.cmpFastSet(""); v != nil {
 		patch["fastMode"] = *v
 	}
-	home := cmpHome{tools: a.cmpTools(""), skills: a.cmpSkills(""), mcp: a.cmp.mcp[""], effort: a.cmp.effort[""], fast: a.cmp.fast[""], cv: a.cmp.compactView[""]}
+	ultra := a.cmpUltra("", m)
+	home := cmpHome{tools: a.cmpTools(""), skills: a.cmpSkills(""), mcp: a.cmp.mcp[""], effort: a.cmp.effort[""], fast: a.cmp.fast[""], ultra: a.cmp.ultra[""], cv: a.cmp.compactView[""]}
 	if !a.qwQuickChat() { // QuickChat leaves the default alone
 		a.rememberNewChatModel(model)
 	}
@@ -1252,6 +1276,9 @@ func (a *App) cmpCreateAndSend(text string, atts []*cmpAtt) {
 		body["model"] = model
 	}
 	a.cmpWsCreateFields(body, patch)
+	if ultra {
+		cmpUltraPatch(patch)
+	}
 	a.cmp.submitting = true
 	// A goal/loop set before this chat existed is consumed here and
 	// attached before the first message, so the first turn is governed
@@ -1325,6 +1352,7 @@ func (a *App) cmpCreateAndSend(text string, atts []*cmpAtt) {
 			}
 			if home.fast != nil {
 				a.cmp.fast[t.ID] = home.fast
+				a.cmp.ultra[t.ID] = home.ultra
 			}
 			if home.cv != nil {
 				a.cmp.compactView[t.ID] = home.cv
@@ -1346,6 +1374,7 @@ type cmpHome struct {
 	mcp           []string
 	effort        string
 	fast          *bool
+	ultra         bool
 	cv            *bool
 }
 
@@ -1447,7 +1476,7 @@ func (a *App) cmpFlushN(key string, n int) {
 	a.cmpSend(key, "generate_response", strings.Join(texts, "\n\n"), atts, func(err error) {
 		// Not sent: back at the head of the line, where it is still seen.
 		a.cmp.queue[key] = append(rows, a.cmp.queue[key]...)
-		a.showToast("Couldn't send: " + err.Error())
+		a.sendFailedToast(err)
 	})
 }
 
@@ -1479,9 +1508,12 @@ func (a *App) cmpSteer(key, id string) {
 		}
 		i := min(idx, len(cur))
 		a.cmp.queue[key] = append(cur[:i:i], append([]*cmpQueued{row}, cur[i:]...)...)
+		if errors.Is(err, api.ErrTakenBack) {
+			return
+		}
 		// Why, too (after T3Code #31283): "the connection closed" tells
 		// what to do next; the bare failure did not.
-		a.pushToast(toastError, i18n.T("chat.queuedMessages.steerError", "Failed to steer the generation. The message is back in the queue."), err.Error())
+		a.pushToast(toastError, i18n.T("chat.queuedMessages.steerError", "Failed to steer the generation. The message is back in the queue."), sendWhy(err))
 	})
 }
 

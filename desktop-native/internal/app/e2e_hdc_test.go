@@ -67,6 +67,9 @@ var hdcFakeWsIcons string
 // hdcFakeWsIconPut is the last PUT /api/herdr/workspace-icons body.
 var hdcFakeWsIconPut atomic.Value
 
+// hdcE2EScreen, when set, changes what pane id's terminal shows.
+var hdcE2EScreen func(id, text string) string
+
 // hdcE2EFixture, when set, changes the fixture hdcE2ESetup serves.
 var hdcE2EFixture func(*hdcFixture)
 
@@ -189,6 +192,9 @@ func hdcFakeHerdr(t *testing.T, fx *hdcFixture, more ...func(*http.ServeMux)) *h
 		if req.Method == "pane.read" {
 			id, _ := req.Params["pane_id"].(string)
 			text := fx.Screens[id]
+			if hdcE2EScreen != nil {
+				text = hdcE2EScreen(id, text)
+			}
 			if req.Params["format"] != "ansi" {
 				text = herdr.PromptStripAnsi(text)
 			}
@@ -254,6 +260,13 @@ var hdcE2EKeys bool
 // socket says the host has archived chats (hds_archive.go).
 var hdcFakeArchive string
 
+// hdcFakeArchiveSearch answers POST /api/herdr/archive/search from its body,
+// hdcFakeArchiveChat GET /api/herdr/archive/chat.
+var (
+	hdcFakeArchiveSearch func(body string) string
+	hdcFakeArchiveChat   string
+)
+
 // hdcFakeDeleted holds the body of the last POST /api/herdr/delete.
 var hdcFakeDeleted atomic.Value
 
@@ -312,6 +325,11 @@ func hdcFakeSidebar(t *testing.T) func(*http.ServeMux) {
 				body, _ := io.ReadAll(r.Body)
 				hdcFakeDeleted.Store(string(body))
 				w.Write([]byte(`{"ok":true,"removed":[]}`))
+			case strings.HasSuffix(r.URL.Path, "/archive/search") && hdcFakeArchiveSearch != nil:
+				body, _ := io.ReadAll(r.Body)
+				w.Write([]byte(hdcFakeArchiveSearch(string(body))))
+			case strings.HasSuffix(r.URL.Path, "/archive/chat") && hdcFakeArchiveChat != "":
+				w.Write([]byte(hdcFakeArchiveChat))
 			case strings.HasSuffix(r.URL.Path, "/archive") && hdcFakeArchive != "":
 				w.Write([]byte(hdcFakeArchive))
 			default:
@@ -373,6 +391,18 @@ type hdcE2E struct {
 	tt  *ui.Tester
 	p   *pump
 	cur string
+}
+
+// offers is whether the open chat's empty box shows s as its ghost text,
+// which no text on the screen has: it is the field's placeholder.
+func (e *hdcE2E) offers(s string) bool {
+	st := e.a.hdcSt()
+	for key, ps := range st.panes {
+		if ps.suggestion != "" && hdcGhost(st.draft(key), herdr.ReplyChips(ps.suggestion, nil)) == s {
+			return true
+		}
+	}
+	return false
 }
 
 // idle plays d of frames. It builds the window first: a test that calls
@@ -486,8 +516,9 @@ func hdcE2ESetup(t *testing.T, dark bool) *hdcE2E {
 			if hdcE2EChrome {
 				a.gwmChrome(c, pl) // the window's own buttons, as view.go draws them
 			}
-			// The herdr sidebar, on the chat shown: the whole window.
-			if sel := a.hdsSelected(); sel.Host != nil && hdsActivePane(sel, a.cvRoute()) != e.cur {
+			// The herdr sidebar, on the chat shown: the whole window. With no
+			// cur the route is the test's own.
+			if sel := a.hdsSelected(); sel.Host != nil && e.cur != "" && hdsActivePane(sel, a.cvRoute()) != e.cur {
 				route := herdr.PaneRoute(sel.Host.ID, e.cur)
 				a.post(func() { a.hdsReplace(route) })
 			}
@@ -569,7 +600,7 @@ func testE2EHdc(t *testing.T, dark bool) {
 	// Idle with a suggestion.
 	e.cur = "p2"
 	tt.Frame()
-	e.until(t, "suggestion", func() bool { return tt.HasText("Run the tests") })
+	e.until(t, "suggestion", func() bool { return e.offers("Run the tests") })
 	tt.Move(640, 5)
 	e.idle(1200 * time.Millisecond)
 	shot(t, tt, "idle-"+scheme)

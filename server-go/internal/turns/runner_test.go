@@ -353,6 +353,62 @@ func TestRunTextTurn(t *testing.T) {
 	}
 }
 
+// A relay accepting cache_control must still see the same assistant call
+// and tool result after the next step moves the tail markers.
+func TestGPTChatToolPrefix(t *testing.T) {
+	t.Setenv("ALMA_NO_OPENAI_CACHE_CONTROL", "0")
+	call := func(id string) func(http.ResponseWriter, http.Flusher) {
+		delta := `{"role":"assistant","tool_calls":[{"index":0,"id":"` + id + `","type":"function","function":{"name":"echo","arguments":"{}"}}]}`
+		return sse(chunk(delta, ""), chunk(`{}`, "tool_calls"))
+	}
+	l := &llm{script: []func(http.ResponseWriter, http.Flusher){
+		call("a"), call("b"), sse(chunk(`{"role":"assistant","content":"done"}`, ""), chunk(`{}`, "stop")),
+	}}
+	srv := httptest.NewServer(http.HandlerFunc(l.handler))
+	defer srv.Close()
+	b := newFakeBridge()
+	b.toolOut = `{"cache_control":"data"}`
+	r := &Runner{Bridge: b, Threads: &fakeThreads{}, DB: func() *sqlDB { return nil }, Fetch: srv.Client().Do}
+	r.Model = func(p *nodebridge.TurnPrepareResponse, fetch providerutils.FetchFunc) (provider.LanguageModel, error) {
+		return openaicompat.New(openaicompat.Settings{Name: "test", BaseURL: srv.URL, Fetch: CacheControlFallback(fetch)}).ChatModel(p.ModelID), nil
+	}
+	r.Run(json.RawMessage(`{
+		"kind":"go","turnId":"turn1","threadId":"t1","messageStorageId":"t1--ui1","uiMessageId":"ui1",
+		"modelId":"gpt-6.3-astra","effectiveProviderType":"custom","promptCacheInGo":true,
+		"systemPrompt":"be brief","modelMessages":[{"role":"user","content":"hi"}],
+		"tools":[{"name":"echo","type":"function","inputSchema":{"type":"object"}}],"streamTimeoutMs":5000
+	}`))
+	select {
+	case fin := <-b.finish:
+		if fin.Outcome == nil {
+			t.Fatalf("turn failed: %+v", fin.Error)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("turn did not finish")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.bodies) != 3 {
+		t.Fatalf("got %d requests, want 3", len(l.bodies))
+	}
+	var previous []json.RawMessage
+	for i, body := range l.bodies {
+		var req struct{ Messages []json.RawMessage }
+		if err := json.Unmarshal([]byte(body), &req); err != nil {
+			t.Fatal(err)
+		}
+		if len(req.Messages) != 2+2*i {
+			t.Fatalf("step %d: %s", i, body)
+		}
+		for j, msg := range previous {
+			if string(msg) != string(req.Messages[j]) {
+				t.Fatalf("step %d changed message %d: %s -> %s", i, j, msg, req.Messages[j])
+			}
+		}
+		previous = req.Messages
+	}
+}
+
 func TestRunToolTurn(t *testing.T) {
 	l := &llm{script: []func(http.ResponseWriter, http.Flusher){
 		sse(chunk(`{"role":"assistant","tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"text\":\"hi\"}"}}]}`, ""),

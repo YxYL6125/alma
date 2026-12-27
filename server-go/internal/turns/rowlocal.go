@@ -250,6 +250,9 @@ func (t *turn) stoppedImageRowGo(ctx context.Context, rowID string, stored []byt
 		}
 		patch := jsonx.NewObject()
 		patch.Set("stopped", true)
+		if curObj == nil || !jsonx.Truthy(curObj.Val("turnEndReason")) {
+			patch.Set("turnEndReason", "abort")
+		}
 		merged, err := mergeMessageMetadata(curObj, patch)
 		if err != nil {
 			merged = patch

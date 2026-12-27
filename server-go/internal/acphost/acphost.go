@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"regexp"
+	"math"
 	"sync"
 	"time"
 
@@ -23,6 +23,7 @@ import (
 	"github.com/yetone/alma/server-go/ai/provider"
 	"github.com/yetone/alma/server-go/internal/acpsession"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 	"github.com/yetone/alma/server-go/internal/personal"
 	"github.com/yetone/alma/server-go/internal/secrets"
@@ -306,16 +307,16 @@ func (h *Host) Model(ctx context.Context, p *nodebridge.TurnPrepareResponse, too
 	}
 	// Fast, after the effort (codex-acp "fast-mode", only for a model with a
 	// fast tier).
-	if res, err := pin.SyncFast(ctx, target, p.ACP.FastMode); err != nil {
+	if res, err := pin.SyncFast(ctx, target, p.ACP.FastMode, p.ACP.Ultrafast); err != nil {
 		h.d.Log("[ACP] Could not set session Fast %v: %v", *p.ACP.FastMode, err)
 	} else if res == acpsession.EffortApplied {
-		h.d.Log("[ACP] Session Fast: applied %v", *p.ACP.FastMode)
+		h.d.Log("[ACP] Session Fast: applied %v (Ultrafast: %v)", *p.ACP.FastMode, p.ACP.Ultrafast)
 	}
 	if r := target.SessionResponse(); r != nil {
-		h.reportEffortLevels(ctx, p.ProviderID, p.ModelID, acpsession.EffortValues(r), acpsession.SupportsFast(r))
+		h.reportEffortLevels(ctx, p.ProviderID, p.ModelID, acpsession.EffortValues(r), acpsession.SupportsFast(r), acpsession.SupportsUltrafast(r))
 	}
 	if db := h.d.DB(); db != nil {
-		m.SetPendingNotices(trailingNoticesForACP(ctx, db, p.ThreadID))
+		m.SetPendingNotices(trailingNoticesForACP(ctx, db, p.ThreadID, p.ProviderID))
 	}
 	return m, nil
 }
@@ -324,13 +325,16 @@ func (h *Host) Model(ctx context.Context, p *nodebridge.TurnPrepareResponse, too
 // levels and the Fast option the agent advertises for the model, when they
 // changed since the last report: Node stores them so the composer offers
 // them.
-func (h *Host) reportEffortLevels(ctx context.Context, providerID, modelID string, levels []string, fast bool) {
+func (h *Host) reportEffortLevels(ctx context.Context, providerID, modelID string, levels []string, fast, ultra bool) {
 	if levels == nil {
 		levels = []string{}
 	}
 	b, _ := json.Marshal(levels)
 	if fast {
 		b = append(b, "+fast"...)
+	}
+	if ultra {
+		b = append(b, "+ultrafast"...)
 	}
 	key := providerID + "\x00" + modelID
 	h.mu.Lock()
@@ -340,7 +344,7 @@ func (h *Host) reportEffortLevels(ctx context.Context, providerID, modelID strin
 	if seen && last == string(b) {
 		return
 	}
-	body := map[string]any{"providerId": providerID, "modelId": modelID, "levels": levels, "fast": fast}
+	body := map[string]any{"providerId": providerID, "modelId": modelID, "levels": levels, "fast": fast, "ultrafast": ultra}
 	if err := h.d.Hooks.ACPHook(ctx, "effort-levels", body, nil); err != nil {
 		h.d.Log("[ACP] Could not report effort levels for %q: %v", modelID, err)
 		h.mu.Lock()
@@ -368,6 +372,7 @@ func (h *Host) session(threadID, providerID string, c nodebridge.TurnACPConfig, 
 	h.mu.Unlock()
 	m := h.mgr.Wire(s, acpsession.UpdateHooks{
 		OnCompaction:         h.onCompaction,
+		OnContextUsage:       h.onContextUsage,
 		OnToolResult:         h.onToolResult,
 		RequestApproval:      h.requestApproval,
 		RequestUserQuestion:  h.requestQuestion,
@@ -396,7 +401,7 @@ func (h *Host) StreamDeps(onError func(error)) acpsession.StreamDeps {
 	}
 }
 
-var dupSuffixRE = regexp.MustCompile(`_dup_\d+$`)
+var dupSuffixRE = lazyre.New(`_dup_\d+$`)
 
 // Denied is shouldPauseTimer's denied check: the tool call (its _dup_N
 // suffix stripped) was denied in this thread.
@@ -461,6 +466,60 @@ func (h *Host) broadcast(typ string, data any) {
 	if err := h.d.Threads.Broadcast(ctx, typ, data, nil); err != nil {
 		h.d.Log("[ACP] broadcast %s: %v", typ, err)
 	}
+}
+
+// LiveContextUsage returns the latest matching main-session usage_update.used
+// when the session is still current and matches the thread's latest compaction.
+func (h *Host) LiveContextUsage(threadID, providerID, modelID string) (used int, inflight bool, ok bool) {
+	if h == nil || h.mgr == nil {
+		return 0, false, false
+	}
+	s := h.mgr.Get(threadID, providerID)
+	if s == nil || s.ThreadID != s.AlmaThreadID || !h.mgr.IsCurrent(s) {
+		return 0, false, false
+	}
+	if modelID != "" {
+		if cur := s.CurrentModelID(); cur != "" && cur != modelID {
+			return 0, false, false
+		}
+	}
+	used = s.LiveContextUsed()
+	if used <= 0 {
+		return 0, false, false
+	}
+	mark, markOK := h.compactionMark(threadID)
+	if !markOK || mark != s.Config.CompactionMark {
+		return 0, false, false
+	}
+	return used, s.Guard != nil && s.Guard.HasInflight(), true
+}
+
+// TurnContextUsed returns the latest matching usage_update.used recorded
+// during the session's most recent prompt turn.
+func (h *Host) TurnContextUsed(threadID, providerID string) int {
+	if h == nil || h.mgr == nil {
+		return 0
+	}
+	s := h.mgr.Get(threadID, providerID)
+	if s == nil || s.ThreadID != s.AlmaThreadID || s.Guard == nil {
+		return 0
+	}
+	return s.Guard.TurnContextUsed()
+}
+
+// onContextUsage publishes the active prompt's latest measured context usage
+// so the gauge updates during long agent turns and drops after compaction.
+func (h *Host) onContextUsage(threadID string, totalTokens, contextWindow int) {
+	if threadID == "" || contextWindow <= 0 {
+		return
+	}
+	usagePercent := math.Round(float64(totalTokens)/float64(contextWindow)*1000) / 10
+	h.broadcast("context_usage_update", jsjson.Obj(
+		"threadId", threadID,
+		"totalTokens", totalTokens,
+		"contextWindow", contextWindow,
+		"usagePercent", usagePercent,
+	))
 }
 
 // onCompaction is the agent's own context compaction, shown as Alma's.

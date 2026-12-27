@@ -22,6 +22,8 @@ type gen struct {
 	userMessageID   string
 	userMessageText string
 	accumulatedText string
+	// part is the part of accumulatedText being written (chanops.ReplyPart).
+	part chanops.ReplyPart
 	// countedText is, per assistant message, the text already in
 	// accumulatedText (a full frame adds only what its deltas did not).
 	countedText          map[string]string
@@ -100,13 +102,8 @@ func (b *Bot) cleanupAllGenerations() {
 
 // handleMessage is DiscordBridge.handleMessage.
 func (b *Bot) handleMessage(m inboundMessage) {
-	// The chat log line; the owner's selfie shortcut is Node's (g20.go).
-	handled, err := b.inbound(m)
-	if err != nil {
+	if err := b.inbound(m); err != nil { // the chat log line
 		b.logf("inbound: %v", err)
-		return
-	}
-	if handled {
 		return
 	}
 	if err := b.turn(m); err != nil {

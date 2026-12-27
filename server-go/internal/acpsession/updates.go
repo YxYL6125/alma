@@ -69,6 +69,7 @@ type QuestionResult struct {
 // UpdateHooks are what the session's notifications and requests reach.
 type UpdateHooks struct {
 	OnCompaction         func(threadID string, s CompactionStatus)
+	OnContextUsage       func(threadID string, totalTokens, contextWindow int)
 	OnToolResult         func(ToolExecutionResult)
 	RequestApproval      func(ctx context.Context, r ApprovalRequest) (Approval, error)
 	RequestUserQuestion  func(ctx context.Context, r QuestionRequest) (QuestionResult, error)
@@ -178,6 +179,20 @@ func (m *Manager) Observe(s *Session, model *acp.Model, h UpdateHooks) {
 	})
 }
 
+// IsCurrent reports whether s is still the active session for its key.
+func (m *Manager) IsCurrent(s *Session) bool {
+	if s == nil {
+		return false
+	}
+	return m.isCurrentSession(s)
+}
+
+func (m *Manager) isCurrentSession(s *Session) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessions[s.Key] == s
+}
+
 func (m *Manager) observeUpdate(s *Session, h UpdateHooks, n *jsjson.Object) *jsjson.Object {
 	plain := toPlain(n)
 	update, _ := plain["update"].(map[string]any)
@@ -241,9 +256,26 @@ func (m *Manager) observeUpdate(s *Session, h UpdateHooks, n *jsjson.Object) *js
 	parentOf := t.parents[toolCallID]
 	asyncOf := t.async[toolCallID]
 	m.mu.Unlock()
-	if w, ok := ReportedWindowFromSessionUpdate(update, IsClaudeCodeAcp(s.Config.Command, s.Config.Args)); ok && h.RecordReportedWindow != nil {
+	reportedWindow, hasWindow := ReportedWindowFromSessionUpdate(update, IsClaudeCodeAcp(s.Config.Command, s.Config.Args))
+	if hasWindow && h.RecordReportedWindow != nil {
 		if mid := s.CurrentModelID(); mid != "" {
-			h.RecordReportedWindow(ContextWindowKey(s.ProviderID, mid), w)
+			h.RecordReportedWindow(ContextWindowKey(s.ProviderID, mid), reportedWindow)
+		}
+	}
+	// An agent can compact several times within one prompt. Publish its latest
+	// measurement even when it falls, never a child or replaced session's.
+	if s.Guard != nil && s.ThreadID == s.AlmaThreadID && m.isCurrentSession(s) {
+		if liveUsed, ok := s.Guard.LiveContextUsed(str(plain["sessionId"]), update); ok {
+			s.mu.Lock()
+			s.liveCtxUsed = liveUsed
+			s.mu.Unlock()
+			if hasWindow && h.OnContextUsage != nil {
+				window := reportedWindow
+				if cw, ok := CompactWindowFor(s.Config); ok {
+					window = cw
+				}
+				h.OnContextUsage(s.ThreadID, liveUsed, window)
+			}
 		}
 	}
 	if s.Guard != nil && IsReplyUsageUpdate(update) {

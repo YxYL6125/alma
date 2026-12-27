@@ -11,11 +11,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 const (
@@ -29,7 +30,7 @@ const (
 )
 
 // NameRE is herdr's agent names, and so ours.
-var NameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,23}$`)
+var NameRE = lazyre.New(`^[a-z][a-z0-9_-]{0,23}$`)
 
 var reserved = map[string]bool{Coordinator: true, You: true, MonitorName: true, All: true, "everyone": true, "swarm": true, "user": true, "me": true}
 
@@ -56,6 +57,10 @@ type Member struct {
 	Intro       string   `json:"intro,omitempty"`
 	Workdir     string   `json:"workdir,omitempty"`
 	JoinedAt    string   `json:"joinedAt"`
+
+	// Answered: the last post up to which the person has answered this
+	// member in its own chat, not on the board.
+	Answered int `json:"answered,omitempty"`
 }
 
 // Post is one line of board.jsonl.
@@ -189,7 +194,7 @@ func (ms *Members) UnmarshalJSON(data []byte) error {
 }
 
 // mentionRE is one `@word` at a word start: `@name`, `@all`, `@#channel`.
-var mentionRE = regexp.MustCompile(`(^|[^A-Za-z0-9_@#./-])@(#?)([A-Za-z][A-Za-z0-9_-]*)`)
+var mentionRE = lazyre.New(`(^|[^A-Za-z0-9_@#./-])@(#?)([A-Za-z][A-Za-z0-9_-]*)`)
 
 // Mentions is what a post calls.
 type Mentions struct {
@@ -198,7 +203,7 @@ type Mentions struct {
 	All      bool
 }
 
-var trailingPunct = regexp.MustCompile(`[-_]+$`)
+var trailingPunct = lazyre.New(`[-_]+$`)
 
 // ParseMentions is parseMentions.
 func ParseMentions(text string) Mentions {
@@ -224,7 +229,7 @@ func ParseMentions(text string) Mentions {
 	return out
 }
 
-var refsRE = regexp.MustCompile(`(^|[^A-Za-z0-9_&#])#(\d{1,6})\b`)
+var refsRE = lazyre.New(`(^|[^A-Za-z0-9_&#])#(\d{1,6})\b`)
 
 // ParseRefs is parseRefs: the `#12` references in a post.
 func ParseRefs(text string) []int {
@@ -244,11 +249,11 @@ const jsS = `\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\
 // No (?i): Go folds k and s to the Kelvin sign and the long s, JS (no u
 // flag) does not; [dD]… is /i for ASCII.
 var (
-	donePostRE  = regexp.MustCompile(`^[` + jsS + `]*(?:@#?[A-Za-z][A-Za-z0-9_-]*[` + jsS + `,:]*)*\[[dD][oO][nN][eE]\]`)
-	swarmDoneRE = regexp.MustCompile(`^[` + jsS + `]*\[[dD][oO][nN][eE]\]`)
-	doneHeadRE  = regexp.MustCompile(`^[` + jsS + `]*\[[dD][oO][nN][eE]\][` + jsS + `]*`)
-	groupNumRE  = regexp.MustCompile(`-\d+$`)
-	spacesRE    = regexp.MustCompile(`[` + jsS + `]+`)
+	donePostRE  = lazyre.New(`^[` + jsS + `]*(?:@#?[A-Za-z][A-Za-z0-9_-]*[` + jsS + `,:]*)*\[[dD][oO][nN][eE]\]`)
+	swarmDoneRE = lazyre.New(`^[` + jsS + `]*\[[dD][oO][nN][eE]\]`)
+	doneHeadRE  = lazyre.New(`^[` + jsS + `]*\[[dD][oO][nN][eE]\][` + jsS + `]*`)
+	groupNumRE  = lazyre.New(`-\d+$`)
+	spacesRE    = lazyre.New(`[` + jsS + `]+`)
 )
 
 // IsDonePost is isDonePost: `[done]`, after any leading @mentions.
@@ -333,6 +338,16 @@ type Pane struct {
 	Cwd                   *string
 	TurnTitle             string
 	TerminalTitleStripped string
+
+	// BlockedKind says what a blocked pane waits for: ask, approve,
+	// usage_limit, disconnected, or "" when herdr doesn't know.
+	BlockedKind string
+}
+
+// waitsForReply reports whether a blocked pane waits for the person's
+// word. At a usage limit, or cut off, there is no question to answer.
+func (p *Pane) waitsForReply() bool {
+	return p == nil || (p.BlockedKind != "usage_limit" && p.BlockedKind != "disconnected")
 }
 
 // StateOf is memberState: a member's state from its pane (herdr offline:
@@ -372,6 +387,44 @@ func PendingFor(m *Member, posts []*Post) []*Post {
 			out = append(out, p)
 		}
 	}
+	return out
+}
+
+// OpenAsks are the posts that still wait for the person's word, by seq: a
+// question to @you from a member that stopped after it. It is over once the
+// person posts on the board, answers in the asker's or the coordinator's
+// chat (Member.Answered), or, for a worker's, once somebody else in the
+// swarm writes back to it. Reports and the service's own posts ask nothing.
+func OpenAsks(st *State, posts []*Post, states []NamedState) []int {
+	out := []int{}
+	if st.Done != nil {
+		return out
+	}
+	coordAnswered := 0
+	if c := st.Members.Get(Coordinator); c != nil {
+		coordAnswered = c.Answered
+	}
+	writtenTo := map[string]bool{}
+	for i := len(posts) - 1; i >= 0; i-- {
+		p := posts[i]
+		if p.Agent == You {
+			break
+		}
+		m := st.Members.Get(p.Agent)
+		if p.Kind == "" && contains(p.To, You) && m != nil && !m.Killed && !m.Done &&
+			p.Seq > m.Answered && p.Seq > coordAnswered &&
+			(m.Role != "worker" || !writtenTo[m.Name]) {
+			if s := stateOf(states, m.Name); s != "working" && s != "starting" {
+				out = append(out, p.Seq)
+			}
+		}
+		for _, to := range p.To {
+			if to != p.Agent {
+				writtenTo[to] = true
+			}
+		}
+	}
+	slices.Reverse(out)
 	return out
 }
 

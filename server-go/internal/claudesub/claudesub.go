@@ -24,7 +24,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -34,6 +33,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/authbase"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/providers"
 	"github.com/yetone/alma/server-go/internal/router"
 )
@@ -117,7 +117,7 @@ func (s *Service) Register(r *router.Registry) {
 
 // ---- claimed CLI version ---------------------------------------------------
 
-var semverRe = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
+var semverRe = lazyre.New(`(\d+)\.(\d+)\.(\d+)`)
 
 func compareSemver(a, b string) int {
 	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
@@ -228,6 +228,7 @@ func (s *Service) stored() any {
 	if err != nil {
 		return nil
 	}
+	authbase.CloseSecret(s.tokenPath())
 	v, err := jsonx.Parse([]byte(jsonx.DecodeUTF8(data)))
 	if err != nil {
 		return nil
@@ -237,7 +238,7 @@ func (s *Service) stored() any {
 
 // save is saveTokens(): plaintext, as safeStorage is unavailable headless.
 func (s *Service) save(tokens any) error {
-	if err := os.WriteFile(s.tokenPath(), jsonx.Marshal(tokens), 0o644); err != nil {
+	if err := authbase.WriteSecret(s.tokenPath(), jsonx.Marshal(tokens)); err != nil {
 		log.Printf("[ClaudeSubscription] Failed to save tokens: %v", err)
 		return errors.New("Failed to save tokens")
 	}

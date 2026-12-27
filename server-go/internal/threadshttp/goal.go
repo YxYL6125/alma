@@ -43,6 +43,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/ai"
 	"github.com/yetone/alma/server-go/internal/embeddings"
@@ -277,27 +278,81 @@ func goalTranscriptLine(m *jsonx.Object) (role, text string, ok bool) {
 			if !isObj {
 				continue // part?.type of a primitive is undefined
 			}
-			if t := po.Val("type"); t != "text" && t != "tool-result" {
-				continue
-			}
-			if s, isStr := po.Val("text").(string); isStr {
-				texts = append(texts, s)
-				continue
-			}
-			out := po.Val("output")
-			if out == nil {
-				out = ""
-			}
-			cut, ok := cutUnits(jsonx.MarshalString(out), 500)
+			text, shown, ok := goalPartText(po)
 			if !ok {
 				return "", "", false
 			}
-			texts = append(texts, cut)
+			if shown {
+				texts = append(texts, text)
+			}
 		}
 	default:
-		return "", "", false // .filter of a non-array
+		return "", "", false // parts that is not an array
 	}
 	return role, strings.Join(texts, "\n"), true
+}
+
+// goalPartText is one part's line in goalMessageText (electron/goal.ts):
+// text, or a finished tool call with what it ran and what came back;
+// shown=false for a part the evaluator does not read.
+func goalPartText(po *jsonx.Object) (text string, shown, ok bool) {
+	typ, _ := po.Val("type").(string)
+	orEmpty := func(v any) any {
+		if v == nil {
+			return ""
+		}
+		return v
+	}
+	if typ == "text" || typ == "tool-result" {
+		if s, isStr := po.Val("text").(string); isStr {
+			return s, true, true
+		}
+		cut, ok := cutUnits(jsonx.MarshalString(orEmpty(po.Val("output"))), 500)
+		return cut, true, ok
+	}
+	if typ != "dynamic-tool" && !strings.HasPrefix(typ, "tool-") {
+		return "", false, true
+	}
+	state := po.Val("state")
+	if state != "output-available" && state != "output-error" {
+		return "", false, true
+	}
+	name := strings.TrimPrefix(typ, "tool-")
+	if typ == "dynamic-tool" {
+		name = "tool"
+		if s, isStr := po.Val("toolName").(string); isStr {
+			name = s
+		}
+	}
+	input := ""
+	if in := po.Val("input"); in != nil {
+		input = " " + clipEnds(jsonx.MarshalString(in), 200, 100)
+	}
+	verb, result := "returned", ""
+	if state == "output-error" {
+		verb = "failed"
+		result, _ = po.Val("errorText").(string)
+	} else {
+		result = jsonx.MarshalString(orEmpty(po.Val("output")))
+	}
+	return "[" + name + input + "] " + verb + ": " + clipEnds(result, 150, 350), true, true
+}
+
+// clipEnds is electron/goal.ts clipEnds: s's first head and last tail UTF-16
+// units when it is longer than both, never half a surrogate pair.
+func clipEnds(s string, head, tail int) string {
+	u := utf16.Encode([]rune(s))
+	if len(u) <= head+tail {
+		return s
+	}
+	start, end := u[:head], u[len(u)-tail:]
+	if n := len(start); n > 0 && start[n-1] >= 0xD800 && start[n-1] < 0xDC00 {
+		start = start[:n-1]
+	}
+	if len(end) > 0 && end[0] >= 0xDC00 && end[0] < 0xE000 {
+		end = end[1:]
+	}
+	return string(utf16.Decode(start)) + "…" + string(utf16.Decode(end))
 }
 
 // goalTranscript is buildTranscript(lines, 12_000).
@@ -308,6 +363,12 @@ func goalTranscript(roles, texts []string) string {
 		line := roles[i] + ": " + texts[i]
 		n := u16len(line)
 		if used+n > 12000 {
+			// The newest message alone can pass the budget (a long turn is one
+			// message with all its tool calls): keep its end, or the evaluator
+			// would read nothing at all.
+			if len(lines) == 0 {
+				lines = []string{roles[i] + ": " + clipEnds(texts[i], 0, 12000)}
+			}
 			lines = append([]string{"[earlier turns omitted]"}, lines...)
 			break
 		}
@@ -341,28 +402,36 @@ func goalEvaluatorPrompt(condition, transcript string) string {
 // An answer with no verdict in it is unavailable (reason says so).
 func goalParseVerdict(raw string) (met bool, reason string, ok bool) {
 	text := jsonx.TrimJS(raw)
-	// /\{[\s\S]*?\}/: the first '{' and the first '}' after it.
+	// The answer ends at the first '}' that closes it: a reason may hold one too.
 	if i := strings.IndexByte(text, '{'); i >= 0 {
-		if j := strings.IndexByte(text[i:], '}'); j >= 0 {
-			match := text[i : i+j+1]
+		for end := i; ; {
+			j := strings.IndexByte(text[end:], '}')
+			if j < 0 {
+				break
+			}
+			end += j + 1
+			match := text[i:end]
 			if surrogateEscape.MatchString(match) {
 				return false, "", false
 			}
-			if v, err := jsonx.Parse([]byte(match)); err == nil {
-				if o, isObj := jsonx.AsObject(v); isObj {
-					if m, isBool := o.Val("met").(bool); isBool {
-						reason = "Not met yet."
-						if m {
-							reason = "Condition met."
-						}
-						if s, isStr := o.Val("reason").(string); isStr && jsonx.TrimJS(s) != "" {
-							reason = jsonx.TrimJS(s)
-						}
-						cut, ok := cutUnits(reason, 200)
-						return m, cut, ok
+			v, err := jsonx.Parse([]byte(match))
+			if err != nil {
+				continue
+			}
+			if o, isObj := jsonx.AsObject(v); isObj {
+				if m, isBool := o.Val("met").(bool); isBool {
+					reason = "Not met yet."
+					if m {
+						reason = "Condition met."
 					}
+					if s, isStr := o.Val("reason").(string); isStr && jsonx.TrimJS(s) != "" {
+						reason = jsonx.TrimJS(s)
+					}
+					cut, ok := cutUnits(reason, 200)
+					return m, cut, ok
 				}
 			}
+			break
 		}
 	}
 	head, ok := cutUnits(text, 80)

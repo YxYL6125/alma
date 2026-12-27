@@ -5,7 +5,7 @@ import net from 'net';
 import os from 'os';
 import path from 'path';
 import { HerdrRpcError, ipcPath, socketPresent } from './client';
-import { CodexSessionFinder, type CodexProcess, type CodexSessionMiss } from './codex-session';
+import { CodexSessionFinder, codexHomes, type CodexProcess, type CodexSessionMiss } from './codex-session';
 import { RemoteMachine, machineOf, type MachineExec } from './core-machine';
 import { wslGuestFolder } from './files';
 import type { HerdrCoreClient } from './core-client';
@@ -44,8 +44,9 @@ import {
     samePiAsk,
     type PiAgent,
 } from './pi-session';
+import { codexGoalStatus } from './keep-going';
 import { piExtLabel, pruneDeadPiSessions, readPiPidSession, type PiPidSession } from './pi-live';
-import { TURN_READERS, agyDialogAsks, limitMenuOpen, pickerOpen, tailLines, waitsOnPerson, type Turn } from './core-status';
+import { TURN_READERS, agyDialogAsks, goalPromptOpen, hermesScreen, limitMenuOpen, pickerOpen, tailLines, waitsOnPerson, type HermesState, type Turn } from './core-status';
 import {
     SUBMIT_SETTLE_MS,
     TYPED_SLASH_GAP_MS,
@@ -135,6 +136,13 @@ const RAW_KEYS: Record<string, string> = {
     'shift+tab': '\x1b[Z',
 };
 const TYPED_RECENTLY_MS = 4_000;
+/**
+ * How long a message to a Codex just resumed waits for "Resume paused goal?",
+ * its goal known to be paused; and to one on another machine, whose goal can't
+ * be read. Codex opens it 0.4 s after it starts, 1.1 s with its daemon.
+ */
+const GOAL_ASK_MS = 5_000;
+const GOAL_ASK_FAR_MS = 1_500;
 /** Agents that open on a question (Claude's and Codex's "do you trust this folder?") before any turn. */
 const FIRST_SCREEN_AGENTS = new Set(['claude', 'codex']);
 
@@ -432,6 +440,8 @@ export class HerdrCoreSource {
     private readonly appSocket: string;
     /** Agents started through `agent.start`, by the name they were given. */
     private started = new Map<string, string>();
+    /** Until when a Codex just resumed may still open "Resume paused goal?", by terminal (closeGoalPrompt). */
+    private goalAsk = new Map<string, number>();
     private codex: Pick<CodexSessionFinder, 'find'> & Partial<Pick<CodexSessionFinder, 'explain' | 'noteLeft' | 'leftSession'>>;
     private pi = new Map<string, number>();
     /**
@@ -503,6 +513,8 @@ export class HerdrCoreSource {
     /** Terminals whose screen asks the person to allow something, and when each screen was last read. */
     private asking = new Map<string, boolean>();
     private screenReadAt = new Map<string, number>();
+    /** What each terminal's Hermes did when its screen last told (`hermesScreen`). */
+    private hermes = new Map<string, HermesState>();
     /** A new shell's screen, and since when it has looked so, for `startAgent`. */
     private shellScreens = new Map<string, { text: string; since: number }>();
     /** Since when an agent with no transcript yet has shown a question (a trust screen). */
@@ -1947,6 +1959,32 @@ export class HerdrCoreSource {
             }
             if (reported && (reported === 'blocked' || this.agentOf(t) !== 'claude')) continue;
             const agent = this.agentOf(t);
+            // Hermes reports nothing to hc and keeps no transcript Alma
+            // reads: its message box's mark says what it does.
+            if (agent === 'hermes') {
+                kept.add(t.address);
+                this.screenThen(t.address, text => {
+                    const seen = hermesScreen(text);
+                    if (seen) this.hermes.set(t.address, seen);
+                });
+                const seen = this.hermes.get(t.address);
+                if (!seen) continue;
+                let entry = this.turns.get(t.address);
+                if (!entry || entry.file) {
+                    entry = { file: '', mtime: 0, size: 0, written: 0, turn: null, state: null, since: 0 };
+                    this.turns.set(t.address, entry);
+                }
+                // Back at its box from a turn Alma saw run: done, until seen.
+                const ran = !!entry.state && entry.state !== 'idle';
+                const state: string = seen === 'ask' ? 'blocked' : seen === 'idle' && ran ? 'done' : seen;
+                if (state !== entry.state) {
+                    entry.state = state;
+                    entry.since = now;
+                }
+                t.status = { ...t.status, app: agent, state, ...(seen === 'ask' ? { kind: 'ask' } : {}) };
+                t.status_ms = entry.since;
+                continue;
+            }
             const read = agent ? TURN_READERS[agent] : undefined;
             const session = agent && read ? this.sessionOf(t, agent) : null;
             const file = session && agent ? this.transcriptFile(agent, session, t.foreground?.cwd || t.cwd || undefined) : null;
@@ -2014,6 +2052,7 @@ export class HerdrCoreSource {
         for (const a of this.turns.keys()) if (!kept.has(a)) this.turns.delete(a);
         for (const a of this.asking.keys()) if (!kept.has(a)) this.asking.delete(a);
         for (const a of this.screenReadAt.keys()) if (!kept.has(a)) this.screenReadAt.delete(a);
+        for (const a of this.hermes.keys()) if (!kept.has(a)) this.hermes.delete(a);
         for (const a of this.screenAskedAt.keys()) if (!kept.has(a)) this.screenAskedAt.delete(a);
     }
 
@@ -2061,12 +2100,67 @@ export class HerdrCoreSource {
         return screen;
     }
 
+    /** How long after a start with `args` Codex may still ask whether to resume the thread's goal. */
+    private goalAskFor(pane: string, args: string[]): number {
+        const at = args.indexOf('resume');
+        if (at < 0) return 0;
+        if (machineOf(pane)) return GOAL_ASK_FAR_MS;
+        const thread = args.slice(at + 1).find(a => !a.startsWith('-')) ?? '';
+        for (const home of codexHomes(this.home)) {
+            const goal = codexGoalStatus(home, thread);
+            if (goal) return ['paused', 'blocked', 'usage_limited'].includes(goal.status) ? GOAL_ASK_MS : 0;
+        }
+        return 0;
+    }
+
+    /**
+     * Codex's "Resume paused goal?" closed with Esc (Leave paused) before a
+     * message goes in: the message would be lost to it, and its Enter picked
+     * "Resume goal". A goal stays as the person left it; Resume on its card,
+     * or /goal resume, starts it. A Codex just resumed is given its moment to
+     * ask. The screen after.
+     */
+    private async closeGoalPrompt(address: string, screen: string, size: { cols: number; rows: number }, timeoutMs: number): Promise<string> {
+        const until = this.goalAsk.get(address) ?? 0;
+        this.goalAsk.delete(address);
+        const read = async () => {
+            const r = (await this.client.call('terminal.read', { terminal: address, lines: 0 }, timeoutMs).catch(() => null)) as { text?: string } | null;
+            return r ? (r.text ?? '') : null;
+        };
+        while (!goalPromptOpen(screen)) {
+            if (Date.now() >= until) return screen;
+            await sleep(200);
+            const after = await read();
+            if (after === null) return screen;
+            screen = after;
+        }
+        // One Esc: a second, the popup gone, would open Codex's list of
+        // earlier messages to edit.
+        try {
+            await this.client.type(address, '\x1b', size);
+        } catch {
+            return screen;
+        }
+        for (let i = 0; i < 5 && goalPromptOpen(screen); i++) {
+            await sleep(200);
+            const after = await read();
+            if (after === null) break;
+            screen = after;
+        }
+        return screen;
+    }
+
     private readScreen(address: string, asks: (screen: string) => boolean = waitsOnPerson): void {
+        this.screenThen(address, text => this.asking.set(address, asks(text)));
+    }
+
+    /** Reads a terminal's screen in the background, at most every 2 s. */
+    private screenThen(address: string, use: (text: string) => void): void {
         const now = Date.now();
         if ((this.screenReadAt.get(address) ?? 0) > now - 2_000) return;
         this.screenReadAt.set(address, now);
         (this.client.call('terminal.read', { terminal: address, lines: 0 }, 3_000) as Promise<{ text?: string }>).then(
-            r => this.asking.set(address, asks(r?.text ?? '')),
+            r => use(r?.text ?? ''),
             () => {}
         );
     }
@@ -2292,12 +2386,27 @@ export class HerdrCoreSource {
         return this.openShell(spaceId, cwd);
     }
 
+    /** `~/app` on another machine as an absolute path there: Herdr Core starts a shell in the folder as it is given. */
+    private async farFolder(machine: string, dir: string): Promise<string> {
+        const line = `cd -- "$HOME"/'${dir.slice(2).replace(/'/g, `'\\''`)}' 2>/dev/null || exit 3\npwd\n`;
+        const r = await this.execOn(machine, line, 20);
+        const out = r.stdout.toString('utf8').replace(/\n$/, '');
+        if (r.code !== 0 || !out.startsWith('/')) throw new HerdrRpcError('no_such_folder', `no folder ${dir} on ${machine}`);
+        return out;
+    }
+
     /** A shell in a new tab of `spaceId`, put in the window the way Herdr.app would; on `machine` when given. */
     private async openShell(spaceId: string, cwd: string, machine: string | null = null, more: Record<string, unknown> = {}): Promise<string> {
         const labels = { [SPACE_LABEL]: spaceId };
         if (machine) {
             // That machine's shell, as its user has it set there.
-            const far = (await this.client.call('terminal.run', { argv: [], cwd, keep: true, labels, on: machine }, 30_000)) as CoreTerminal;
+            const at = cwd.startsWith('~/') ? await this.farFolder(machine, cwd) : cwd;
+            const far = (await this.client.call(
+                'terminal.run',
+                // In its home when no folder is given: Herdr Core takes `~` as a folder's name.
+                { argv: [], keep: true, labels, on: machine, ...(at && at !== '~' ? { cwd: at } : {}) },
+                30_000
+            )) as CoreTerminal;
             return far.address;
         }
         const guest = this.shellHidesChildren ? wslGuestFolder(cwd) : null;
@@ -2522,7 +2631,7 @@ export class HerdrCoreSource {
                     } | null;
                     if (r && typeof r.text === 'string') r.text = await this.closeLimitMenu(address, r.text, null, timeoutMs);
                     if (typeof r?.text === 'string') lastScreen = r.text;
-                    if (r && waitsOnPerson(r.text ?? '') && !pickerOpen(r.text ?? ''))
+                    if (r && waitsOnPerson(r.text ?? '') && !pickerOpen(r.text ?? '') && !goalPromptOpen(r.text ?? ''))
                         throw new HerdrRpcError('agent_blocked', 'The agent is waiting on a choice: answer the question on screen first.');
                 }
                 // A picker of omp's left open (the model chip sends a bare
@@ -2545,6 +2654,16 @@ export class HerdrCoreSource {
                     lastScreen = null;
                     readAttempted = false;
                     await sleep(150);
+                }
+                if (term && agent === 'codex') {
+                    if (!readAttempted) {
+                        readAttempted = true;
+                        const r = (await this.client.call('terminal.read', { terminal: address, lines: 0 }, timeoutMs).catch(() => null)) as {
+                            text?: string;
+                        } | null;
+                        if (r) lastScreen = r.text ?? '';
+                    }
+                    if (lastScreen !== null) lastScreen = await this.closeGoalPrompt(address, lastScreen, size, timeoutMs);
                 }
                 const text = String(params.text ?? '');
                 const clearDraft = async (screen: string, skipIfHolds: boolean) => {
@@ -2828,6 +2947,7 @@ export class HerdrCoreSource {
         const before = (await this.screenText(pane)) ?? '';
         const missingBefore = commandNotFound(before, kind).length;
         const conflictsBefore = argConflict(before).length;
+        const goalAsk = kind === 'codex' ? this.goalAskFor(pane, args) : 0;
         await this.client.type(pane, [kind, ...args].map(shellQuote).join(' ') + '\r', { cols: t.cols ?? 80, rows: t.rows ?? 24 });
         if (supportsPermissionMode(kind)) {
             let startedMode: HerdrObservedPermissionMode | undefined =
@@ -2859,7 +2979,11 @@ export class HerdrCoreSource {
             }
             // Up once it reports a status, or after a moment if it never does.
             seenAt ||= Date.now();
-            if (now.status?.state || Date.now() - seenAt > 2_500) return { agent: { name: params.name ?? null, pane_id: coreId(pane) } };
+            if (now.status?.state || Date.now() - seenAt > 2_500) {
+                if (goalAsk) this.goalAsk.set(pane, Date.now() + goalAsk);
+                else this.goalAsk.delete(pane);
+                return { agent: { name: params.name ?? null, pane_id: coreId(pane) } };
+            }
         }
         const last = ((await this.screenText(pane)) ?? '').split(/\r?\n/).map(l => l.trim()).filter(Boolean).pop();
         throw new HerdrRpcError('timeout', `${kind} didn't start` + (last ? `: ${last.slice(0, 200)}` : ''));

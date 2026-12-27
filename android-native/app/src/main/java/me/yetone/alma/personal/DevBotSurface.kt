@@ -53,7 +53,7 @@ internal fun DevBotSurface(app: AppModel) {
 }
 
 /** A computer that knows two bots, their routines and their memory. */
-internal class DevBotBackend(private val rooms: List<Any> = emptyList()) : Backend {
+internal class DevBotBackend(private val rooms: List<Any> = emptyList(), private val more: List<Any> = emptyList()) : Backend {
     override val displayName = "Studio"
     override val isEncrypted = false
 
@@ -118,7 +118,7 @@ internal class DevBotBackend(private val rooms: List<Any> = emptyList()) : Backe
         val p = path.substringBefore('?')
         val sent = body?.let { JsonValue.parse(it.toString(Charsets.UTF_8)) }
         return when {
-            p == "/api/bots" -> ok(mapOf("bots" to listOf(bot("alma"), bot("writer")), "proposals" to emptyList<Any>(), "templates" to emptyList<Any>()))
+            p == "/api/bots" -> ok(mapOf("bots" to listOf(bot("alma"), bot("writer")) + more, "proposals" to emptyList<Any>(), "templates" to emptyList<Any>()))
             p == "/api/rooms" -> ok(mapOf("rooms" to rooms))
             p == "/api/groups/targets" -> ok(mapOf("targets" to emptyList<Any>(), "memberships" to emptyList<Any>()))
             p.startsWith("/api/bots/") -> {
@@ -126,7 +126,7 @@ internal class DevBotBackend(private val rooms: List<Any> = emptyList()) : Backe
                 val id = rest[0]
                 when (rest.getOrNull(1)) {
                     null -> if (method == "PUT") ok(bot(id) + (sent?.get("proactive")?.bool?.let { mapOf("proactive" to it) } ?: emptyMap()))
-                    else ok(mapOf("bot" to bot(id), "soul" to "You are ${if (id == "alma") "Alma" else "Writer"}. Plain words, short sentences.", "groups" to emptyList<Any>()))
+                    else ok(mapOf("bot" to bot(id), "soul" to "You are ${if (id == "alma") "Alma" else "Writer"}. Plain words, short sentences.", "groups" to emptyList<Any>()) + (if (id == "alma") emptyMap() else mapOf("user" to "Ada, who leads the design team. Prefers short answers.")))
                     "routines" -> ok(mapOf("routines" to routines(id)))
                     "memory" -> when (rest.getOrNull(2)) {
                         null -> ok(memoryJson(id, sent?.get("content")?.string ?: memory))

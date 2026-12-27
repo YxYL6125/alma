@@ -270,6 +270,8 @@ actor RelayTunnel {
     private var relayRTTs: [String: (rtt: Duration, at: ContinuousClock.Instant)] = [:]
     /// Network key → when its tailnet road was last found slower than the relay.
     private var tailnetSlow: [String: ContinuousClock.Instant] = [:]
+    /// The last direct check's reasons put in the log.
+    private var lastProbeFailure = ""
     /// Network key → the tailnet's failures there (see `TailnetBench`).
     private var tailnetBench: [String: TailnetBench] = [:]
     /// Set once in `watchNetwork`, read only in `deinit`.
@@ -580,7 +582,7 @@ actor RelayTunnel {
     }
 
     /// Why a "Tailscale only" connect found no road.
-    static let tailnetOnlyFailure = String(localized: "Tailscale only: the Mac didn't answer on its Tailscale address. Check that Tailscale is on, on the phone and on the Mac.")
+    static let tailnetOnlyFailure = String(localized: "Tailscale / VPN only: the computer didn't answer on its Tailscale or VPN address. Check that the VPN is on, on the phone and on the computer.")
 
     private static func relayIsDown(_ error: Error) -> Bool {
         if case .down? = error as? RelayDialFailure { return true }
@@ -1462,7 +1464,7 @@ actor RelayTunnel {
                 }
             }
         }
-        setRoute(link.route, road: onRTC || (onTailnet && !onTailscale) ? .internet : onTailscale ? .tailscale : .lan)
+        setRoute(link.route, road: onRTC || (onTailnet && !onTailscale) ? .internet : onTailscale ? .ofTailnet(host: link.host) : .lan)
         setState(.ready)
         startHeartbeat()
         Task(priority: .utility) { [weak self] in await self?.afterReady(epoch: myEpoch) }
@@ -1573,8 +1575,19 @@ actor RelayTunnel {
         tryingDirect = true
         defer { tryingDirect = false }
         let myEpoch = epoch
-        guard var reach = await LanProbe.reach(plan.candidates, timeout: Self.probeTimeout(net), overCellular: plan.overCellular, lanOnly: plan.lanOnly) else {
-            Log.relay.debug("direct check (\(trigger)): Mac not reachable on the LAN")
+        let misses = LanProbe.Misses()
+        guard var reach = await LanProbe.reach(
+            plan.candidates, timeout: Self.probeTimeout(net), overCellular: plan.overCellular, lanOnly: plan.lanOnly, misses: misses
+        ) else {
+            // In the exported log once per distinct answer, as on Android:
+            // the check comes round again, and the same reasons say nothing
+            // new. With no line at all the internet road looked never tried
+            // (Discord: ianjoyce_).
+            let whys = misses.text(plan.candidates.allHosts)
+            let line = "direct check (\(trigger)): the Mac didn't answer on port \(plan.candidates.port): \(whys)"
+            let gist = "\(net.key) \(whys)"
+            if gist != lastProbeFailure { Log.relay.info(line) } else { Log.relay.debug(line) }
+            lastProbeFailure = gist
             noteLanFailure(net)
             return
         }

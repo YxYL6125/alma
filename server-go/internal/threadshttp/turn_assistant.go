@@ -157,9 +157,14 @@ func (s *Service) StopTurnAssistant(ctx context.Context, rowID string, stored []
 	if err != nil {
 		return nil
 	}
-	patch := jsonx.NewObject()
-	patch.Set("stopped", true)
-	out, _, missing, err := writeMessageMetadata(ctx, db, rowID, func(any) (*jsonx.Object, error) { return patch, nil }, true)
+	out, _, missing, err := writeMessageMetadata(ctx, db, rowID, func(cur any) (*jsonx.Object, error) {
+		patch := jsonx.NewObject()
+		patch.Set("stopped", true)
+		if o, ok := jsonx.AsObject(cur); !ok || !jsonx.Truthy(o.Val("turnEndReason")) {
+			patch.Set("turnEndReason", "abort")
+		}
+		return patch, nil
+	}, true)
 	if err != nil || missing {
 		return nil
 	}

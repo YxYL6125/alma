@@ -22,6 +22,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.draw.drawBehind
 import me.yetone.alma.personal.isPostedWhole
 import androidx.compose.foundation.lazy.LazyListState
@@ -51,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -103,6 +105,15 @@ internal object ChatListMath {
     fun bottomIndex(messageCount: Int, hasFooter: Boolean): Int =
         messageCount + if (hasFooter) 1 else 0
 
+    /** Room between two rows of the list. A messenger bubble carries its own
+     *  room above it (4dp inside a run, 16dp between), so there it adds none. */
+    fun rowGap(imChat: Boolean): Dp = if (imChat) 0.dp else Theme.Spacing.messageGap
+
+    /** What the cards under the last message (a send that failed, the browser
+     *  guide) add above themselves: they carry no room of their own, and in a
+     *  messenger chat the failed send's card sat right against the bubble. */
+    fun footerGap(imChat: Boolean): Dp = Theme.Spacing.messageGap - rowGap(imChat)
+
     fun pinIndex(
         messageCount: Int,
         hasFooter: Boolean,
@@ -128,6 +139,12 @@ internal object ChatListMath {
         val area = if (readingArea > 0f) min(viewport.takeIf { !imeVisible && it > 0f } ?: readingArea, readingArea) else viewport
         return max(0f, area - exchangeHeight - chromeAllowance)
     }
+
+    /** Whether a send's scroll still waits for the room under its message
+     *  to be sized, [frames] in. A message that leaves no room never gets
+     *  any, so the wait is short. */
+    fun awaitsHold(toBubble: Boolean, holdHeight: Float, frames: Int): Boolean =
+        toBubble && holdHeight <= 0f && frames < 4
 }
 
 /**
@@ -285,7 +302,8 @@ fun ChatView(
     // The chat's own actions: held on the title, and in the composer's More
     // (which has the model beside it, so not Change Model).
     fun chatMenu(showsModel: Boolean): List<MenuItem> = buildList {
-        add(MenuItem("Rename", "pencil", enabled = app.status.isOnline && model.thread != null) {
+        // A bot's chat goes by the bot's name, changed on the bot's page.
+        if (app.bots.dmBot(model.threadId)?.isDefault != false) add(MenuItem("Rename", "pencil", enabled = app.status.isOnline && model.thread != null) {
             rename = RenameDraft.begin(model.threadId, model.title)
         })
         if (showsModel) add(MenuItem("Change Model", "cpu") { showModelPicker = true })
@@ -431,6 +449,9 @@ fun ChatView(
     // speaking capsule over the composer is its one status line.
     val botRoom = app.bots.room(model.threadId)
     val imChat = !personalChat && (botRoom != null || app.bots.dmBot(model.threadId) != null)
+    // The bot whose own chat this is: its face and name are the title.
+    // The default bot's is Alma's conversation.
+    val titleBot = if (personalChat) null else app.bots.dmBot(model.threadId)?.takeIf { !it.isDefault }
     // A messenger's bubbles and her stamps are made from the words; elsewhere
     // the page only follows which rows there are, and the last row reads its
     // own words (postmortem 436).
@@ -510,7 +531,9 @@ fun ChatView(
     val itemCount = if (itemOf.isEmpty()) 0 else itemOf.last() + (longRows.last()?.size ?: 1)
     val lastUserIdx = messages.indexOfLast { it.role == MessageRole.User }.let { if (it < 0) -1 else itemOf[it] }
     val hasPatTail = !pats?.tail.isNullOrEmpty()
-    val hasLiveStep = personalChat && personalTailStep(messages, model.isGenerating) != null
+    val liveStep = if (personalChat) personalTailStep(messages, model.isGenerating) else null
+    val hasLiveStep = liveStep != null
+    val liveStepCloses = hasLiveStep && messages.lastOrNull()?.let { m -> remember(m) { personalShowsNothing(m) } } == true
     // Compacting says so here, where the reply will come. A send's compaction
     // runs before its turn counts as generating (Discord: ɴᴇᴋᴏ).
     val compacting = model.compaction == ThreadModel.Compaction.Running
@@ -605,6 +628,12 @@ fun ChatView(
         if (memo.pinJob?.isActive == true) { memo.pinAgain = true; return }
         memo.pinAgain = false
         memo.pinJob = scope.launch {
+            // Just sent: the room under the message is sized a frame or two
+            // after the row lays out. Aimed before that, the list ran for its
+            // end, the room grew under way, and the message shot past the top
+            // and out of sight, stopped there, then came back.
+            var frames = 0
+            while (animated && ChatListMath.awaitsHold(holdTail && pinToBubble, memo.holdHeight, frames++)) withFrameNanos { }
             while (true) {
                 val index = pinIndex()
                 if (animated) listState.animateScrollToItem(index) else listState.scrollToItem(index)
@@ -808,6 +837,18 @@ fun ChatView(
         if (gliding) memo.pinAgain = true
         follow && !memo.dragging && !gliding
     }, ::pinIndex) { stepPin.tick = model.streamTick }
+    // Her dots, the step she is on and the bubble after them differ in
+    // height: the end is held in the frame that changes them.
+    if (personalChat) {
+        val foot = liveStep?.let { if (it.kind == PartKind.Reasoning) "dots" else "step" }
+        val seen = remember(model) { arrayOf(foot) }
+        SideEffect {
+            if (seen[0] != foot) {
+                seen[0] = foot
+                if (follow && !memo.dragging && memo.pinJob?.isActive != true && !listState.isScrollInProgress) listState.requestScrollToItem(pinIndex())
+            }
+        }
+    }
 
     // Re-runs the landing once the page has a loaded conversation.
     val landingKey = "${app.landOnAnswerThreadId == model.threadId}-${model.loaded}-${messages.isEmpty()}"
@@ -1092,9 +1133,7 @@ fun ChatView(
                     .arrivesFromEnd(),
                 state = listState,
                 contentPadding = remember(topPad, bottomPad) { me.yetone.alma.agents.InsetPadding(0.dp, topPad + 8.dp) { bottomPad() + 8.dp } },
-                // A messenger bubble carries its own room above it (4dp
-                // inside a run, 16dp between), so the list adds none.
-                verticalArrangement = Arrangement.spacedBy(if (imChat) 0.dp else Theme.Spacing.messageGap),
+                verticalArrangement = Arrangement.spacedBy(ChatListMath.rowGap(imChat)),
             ) {
                 // The page's first frame is its bars; the rows come with the slide.
                 if (!arrival.begun) return@LazyColumn
@@ -1148,7 +1187,9 @@ fun ChatView(
                 if (hasFooter) {
                     item(FOOTER_KEY) {
                         Column(
-                            Modifier.fillMaxWidth(),
+                            Modifier.fillMaxWidth()
+                                .then(if (liveStepCloses) Modifier.closesUp(Theme.Spacing.messageGap) else Modifier)
+                                .padding(top = ChatListMath.footerGap(imChat)),
                             verticalArrangement = Arrangement.spacedBy(Theme.Spacing.messageGap),
                         ) {
                             // A pat with no message after it yet.
@@ -1425,8 +1466,8 @@ fun ChatView(
                             me.yetone.alma.personal.BotSpeakingCapsule(speakers, turnStartedAt(messages))
                         }
                     }
-                    // A background run of Alma's waiting on Allow / Deny (Discord: fan).
-                    if (personalChat) me.yetone.alma.personal.PersonalRunApprovals(model.threadId, Modifier.padding(start = Theme.Spacing.gutter, end = Theme.Spacing.gutter, bottom = 8.dp))
+                    // What this chat waits on, to Allow or Deny (Discord: fan).
+                    ComposerApprovals(model.threadId, personalChat, Modifier.padding(start = Theme.Spacing.gutter, end = Theme.Spacing.gutter, bottom = 8.dp))
                     ComposerView(model, composerMore)
                 }
             }
@@ -1435,9 +1476,11 @@ fun ChatView(
             // over the composer too, which they leave from.
             me.yetone.alma.design.SendFlightLayer(
                 model.flight,
-                me.yetone.alma.design.SendFlightBubble(15.dp, 10.dp, 20.dp, Theme.Personal.glassLight),
-            ) { words ->
-                MentionBody(listOf(MessageText.Segment.Text(words)), IosFont.message, Theme.Personal.ink)
+                // A bot chat's bubbles are its own (BotIMChat).
+                if (imChat) imFlight else me.yetone.alma.design.SendFlightBubble(15.dp, 10.dp, 20.dp, Theme.Personal.glassLight),
+            ) { words, lineHeight ->
+                if (imChat) IMFlyingWords(words, lineHeight)
+                else MentionBody(listOf(MessageText.Segment.Text(words)), IosFont.message, Theme.Personal.ink)
             }
 
             if (header != null) {
@@ -1466,7 +1509,7 @@ fun ChatView(
                         // lives, what answers, and whether it is pinned.
                         val maxW = if (paneWidth > 0) max(140f, paneWidth - 176f).dp else 240.dp
                         TitleCapsule(
-                            ChatThread.displayTitle(model.title), maxW,
+                            titleBot?.name ?: ChatThread.displayTitle(model.title), maxW,
                             Modifier.pointerInput(Unit) {
                                 detectTapGestures(onLongPress = {
                                     Haptics.impact(Haptics.Impact.Medium)
@@ -1474,6 +1517,17 @@ fun ChatView(
                                 })
                             },
                             marquee = true,
+                            face = titleBot?.let { bot ->
+                                {
+                                    // At rest whatever the bot is doing: the capsule over
+                                    // the composer says that, and dots pulsing here would
+                                    // redraw the glass for a whole turn.
+                                    me.yetone.alma.personal.BotAvatarCircle(
+                                        avatar = bot.avatar, colorHex = bot.color, size = me.yetone.alma.design.TITLE_FACE, seed = bot.slug,
+                                        mood = if (bot.enabled) me.yetone.alma.personal.BotMood.IDLE else me.yetone.alma.personal.BotMood.SLEEP,
+                                    )
+                                }
+                            },
                         ) {
                             val thread = model.thread
                             val project = thread?.let { me.yetone.alma.threads.ThreadGrouping.project(it, app.workspaces) }
@@ -1537,7 +1591,7 @@ fun ChatView(
         }
 
         if (showModelPicker) {
-            ModelPickerView(model.thread?.id, model.thread?.model, model.thread?.reasoningEffort, model.thread?.fastMode) { showModelPicker = false }
+            ModelPickerView(model.thread?.id, model.thread?.model, model.thread?.reasoningEffort, model.thread?.speed) { showModelPicker = false }
         }
         RenameThreadSheet(app, rename) { rename = it }
         if (handOff && leadRef != null && leadBackend != null) {
@@ -1913,6 +1967,13 @@ internal fun PinOnStep(state: LazyListState, enabled: () -> Boolean, index: () -
         }
         onDispose { stop() }
     }
+}
+
+/** Takes back the [gap] the list left above it for a row with nothing in it. */
+private fun Modifier.closesUp(gap: Dp): Modifier = layout { measurable, constraints ->
+    val p = measurable.measure(constraints)
+    val up = gap.roundToPx()
+    layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) }
 }
 
 /** The last tick [PinOnStep] already followed. */

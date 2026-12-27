@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -26,6 +25,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/herdr"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/router"
 	"github.com/yetone/alma/server-go/internal/store"
 )
@@ -78,7 +78,7 @@ func (s *Server) idleWorkspaces() []board.Workspace {
 	}
 	var out []board.Workspace
 	for _, w := range herdr.WorkspaceFolders(rt.Hub.CurrentSnapshot()) {
-		out = append(out, board.Workspace{ID: w.ID, Label: w.Label, Folder: w.Folder})
+		out = append(out, board.Workspace{ID: w.ID, Label: w.Label, Folder: w.Folder, Repo: w.Repo})
 	}
 	return out
 }
@@ -124,7 +124,8 @@ func boardViewIdle(b *jsonx.Object, cards []*jsonx.Object, workspaces func() []b
 	}
 	cwd, _ := b.Val("cwd").(string)
 	ws, _ := b.Val("workspace").(string)
-	if r, ok := board.FolderIssueRemote(cwd, ws, workspaces); ok {
+	folder, _ := b.Val("workspaceFolder").(string)
+	if r, ok := board.FolderIssueRemote(cwd, ws, folder, workspaces); ok {
 		v.Set("issueRemote", r)
 	}
 	return v
@@ -253,7 +254,7 @@ func (s *Server) swarmsIdle(w http.ResponseWriter, r *http.Request, _ []byte, _ 
 
 // isoMillisG151 is what new Date().toISOString() writes: Date.parse reads
 // it exactly, and two of them compare the same by localeCompare and bytes.
-var isoMillisG151 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
+var isoMillisG151 = lazyre.New(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$`)
 
 const isoLayoutG151 = "2006-01-02T15:04:05.000Z"
 

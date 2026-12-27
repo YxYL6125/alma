@@ -12,12 +12,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // maxWorkspaceDirs is MAX_WORKSPACE_DIRS: how many more folders a
@@ -138,7 +138,7 @@ func hostPaths() pathStyle {
 	return pathStyle{win: runtime.GOOS == "windows", lower: runtime.GOOS == "windows" || runtime.GOOS == "darwin"}
 }
 
-var driveOnlyRe = regexp.MustCompile(`^[A-Za-z]:$`)
+var driveOnlyRe = lazyre.New(`^[A-Za-z]:$`)
 
 // folderFromInput is files.ts folderFromInput: the folder a typed path
 // names, absolute: empty or ~ is home, ~/… (or ~\…) is under it; on
@@ -177,7 +177,7 @@ func folderFromInput(dir, home string, ps pathStyle) (string, bool) {
 	return winNormalize(d), true
 }
 
-var trailingSepRe = regexp.MustCompile(`[\\/]+$`)
+var trailingSepRe = lazyre.New(`[\\/]+$`)
 
 // NormalizeWorkspaceDirs is normalizeWorkspaceDirs on this computer.
 func NormalizeWorkspaceDirs(input any, mainFolder, home string) ([]string, error) {
@@ -245,14 +245,16 @@ func normalizeWorkspaceDirs(input any, mainFolder, home string, ps pathStyle) ([
 // WithAddDirs is withAddDirs: an agent's arguments with the workspace's
 // folders added the way it takes them: Claude Code, Antigravity and Oh My
 // Pi after the rest (Claude's --add-dir takes every word after it), Codex
-// before (its subcommands, as in `codex resume <id>`, come first). A folder
-// the arguments already name (a restart keeps --add-dir) is not added
-// again. Agents with no such option get theirs unchanged; changed says
-// whether a new list was made.
+// before the rest on a fresh launch. Skip folders already named and agents
+// without this option. The changed result says whether a new list was made.
 func WithAddDirs(kind string, args, dirs []string) (out []string, changed bool) {
 	switch kind {
 	case "claude", "codex", "agy", "omp":
 	default:
+		return args, false
+	}
+	// resumeArgs ends in "resume <id>". Don't put back the folders it removed.
+	if kind == "codex" && len(args) >= 2 && args[len(args)-2] == "resume" {
 		return args, false
 	}
 	var extra []string

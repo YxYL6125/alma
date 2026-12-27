@@ -708,6 +708,7 @@ export class LeadService {
             children: string[];
             childItems: { ref: string; n: number; agent: LeadAgent; kind: 'alma' | 'herdr'; title: string; state: ChildState; open: LeadOpen }[];
         })[];
+        childThreads: string[];
     } {
         const leads = Object.values(this.store.leads)
             .filter(l => l.active || l.children.some(c => !c.archived))
@@ -741,7 +742,17 @@ export class LeadService {
                     }),
                 };
             });
-        return { leads };
+        // Every Alma chat some lead has as a thread, archived ones and those of
+        // a lead not listed above included: a client keeps them out of its
+        // unread list (postmortem 627).
+        const childThreads = new Set<string>();
+        for (const l of Object.values(this.store.leads)) {
+            for (const c of l.children) {
+                const p = parseRef(c.ref);
+                if (p?.kind === 'alma' && p.threadId && c.ref !== l.ref) childThreads.add(p.threadId);
+            }
+        }
+        return { leads, childThreads: [...childThreads] };
     }
 
     // ── Children ─────────────────────────────────────────────────────
@@ -832,7 +843,7 @@ export class LeadService {
         const isolated = b.isolated === true;
         let agent: LeadAgent;
         if (b.agent !== undefined) {
-            if (!isAgent(b.agent)) throw new LeadError(400, 'agent is alma, claude, codex, pi, omp, amp, opencode, devin, agy or grok');
+            if (!isAgent(b.agent)) throw new LeadError(400, 'agent is alma, claude, codex, pi, omp, amp, opencode, devin, hermes, agy or grok');
             agent = b.agent;
         } else if (isolated && !cwd && !workspace && !computer) {
             agent = 'alma';
@@ -1655,7 +1666,7 @@ export class LeadService {
     async handoff(b: Record<string, unknown>): Promise<{ target: LinkRef; child: ChildView | null }> {
         const { ref: fromRef, p: fromP } = this.ref(b.from, 'from');
         const to = (b.to && typeof b.to === 'object' ? b.to : {}) as Record<string, unknown>;
-        if (!isAgent(to.agent)) throw new LeadError(400, 'to.agent is alma, claude, codex, pi, omp, amp, opencode, devin, agy or grok');
+        if (!isAgent(to.agent)) throw new LeadError(400, 'to.agent is alma, claude, codex, pi, omp, amp, opencode, devin, hermes, agy or grok');
         const agent = to.agent;
         const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
         const computer = await this.findComputer(to.computer);

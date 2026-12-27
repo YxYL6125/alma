@@ -165,6 +165,9 @@ func TestReportAndContext(t *testing.T) {
 	for _, x := range []struct{ in, want string }{
 		{c, "one digest of all the threads"}, {c, "- Needs you:"}, {c, "- Finished:"}, {c, "- Running:"},
 		{c, "what was run and what that showed"},
+		// More work has to be worth it to the user, and stopping drops nothing they asked for (Been).
+		{c, "hold it against the goal and the user's latest instructions"},
+		{c, "never drops something the user asked for"},
 		{r, "without saying what it ran and what that showed goes back"},
 		{b, "what you checked, as each command or step you ran and what it showed"},
 		{b, "its options and what each one leads to"},
@@ -222,6 +225,8 @@ type fake struct {
 	computersFn  func() []ComputerState
 	nextID       int
 	leadBusy     bool
+	leadErr      error
+	orders       string
 	summarizeFn  func(context.Context, string) (string, error)
 }
 
@@ -292,6 +297,9 @@ func (f *fake) LeadTurn(_ context.Context, id, text string) (string, error) {
 	defer f.mu.Unlock()
 	if f.leadBusy {
 		return "busy", nil
+	}
+	if f.leadErr != nil {
+		return "", f.leadErr
 	}
 	f.leadTurns = append(f.leadTurns, sentAlma{threadID: id, text: text})
 	return "started", nil
@@ -813,6 +821,15 @@ func TestAttachArchiveAndRestart(t *testing.T) {
 		t.Fatalf("children %s", got)
 	}
 	expectAt(t, again.All(r.ctx), map[string]any{"leads.0.ref": "alma:lead1", "leads.0.counts.total": 0})
+	// Archived, or of a lead that no longer shows: a thread still.
+	if got := js(at(again.All(r.ctx), "childThreads")); got != `["old"]` {
+		t.Fatalf("childThreads %s", got)
+	}
+	must(r.svc.StopLead(r.ctx, obj(t, `{"ref":"alma:lead1"}`)))
+	if got := js(r.svc.All(r.ctx)); got != `{"leads":[],"childThreads":["old"]}` {
+		t.Fatalf("a lead at rest: %s", got)
+	}
+	must(r.svc.StartLead(r.ctx, obj(t, `{"ref":"alma:lead1"}`)))
 	must(r.svc.Archive(r.ctx, obj(t, `{"lead":"alma:lead1","child":"#1","archived":false}`)))
 	all := r.svc.All(r.ctx)
 	if got := js(at(all, "leads.0.children")); got != `["alma:old"]` {
@@ -836,8 +853,8 @@ func TestReadAndTargets(t *testing.T) {
 		t.Fatalf("text %q", rd.Val("text"))
 	}
 	tg := r.svc.Targets(r.ctx, obj(t, `{"ref":"alma:lead1"}`))
-	if got := len(at(tg, "agents").([]any)); got != 10 {
-		t.Fatalf("agents count = %d, want 10: %s", got, js(tg))
+	if got := len(at(tg, "agents").([]any)); got != 11 {
+		t.Fatalf("agents count = %d, want 11: %s", got, js(tg))
 	}
 	expectAt(t, tg, map[string]any{
 		"agents.0.id": "alma", "agents.1.id": "claude", "agents.2.id": "codex", "agents.2.installed": true,
@@ -845,15 +862,16 @@ func TestReadAndTargets(t *testing.T) {
 		"agents.4.id": "omp", "agents.5.id": "amp", "agents.5.label": "Amp",
 		"agents.6.id": "opencode", "agents.6.label": "OpenCode",
 		"agents.7.id": "devin", "agents.7.label": "Devin",
-		"agents.8.id": "agy", "agents.8.label": "Antigravity",
-		"agents.9.id": "grok", "agents.9.label": "Grok Build",
+		"agents.8.id": "hermes", "agents.8.label": "Hermes",
+		"agents.9.id": "agy", "agents.9.label": "Antigravity",
+		"agents.10.id": "grok", "agents.10.label": "Grok Build",
 		"computer": nil, "cwd": "/code/app", "projectId": "ws1", "defaultAgent": "claude",
 		"computers.0.label":       "mac1",
 		"computers.0.agents.0.id": "claude", "computers.0.agents.0.installed": true,
 		"computers.0.agents.1.id": "codex", "computers.0.agents.1.installed": false,
 		"computers.0.agents.3.id": "omp", "computers.0.agents.3.installed": true,
 		"computers.0.agents.5.id": "opencode", "computers.0.agents.5.installed": true,
-		"computers.0.agents.8.id": "grok", "computers.0.agents.8.installed": true,
+		"computers.0.agents.9.id": "grok", "computers.0.agents.9.installed": true,
 	})
 	// Remote herdr chat: returns its computer id and its folder (pane cwd, or workspace folder fallback).
 	rtg := r.svc.Targets(r.ctx, obj(t, `{"ref":"herdr:0123456789abcdef/w9:p1"}`))
@@ -889,18 +907,18 @@ func TestTargetsPerComputerProbeAndAllCodingAgents(t *testing.T) {
 		"computers.0.agents.6.id": "devin", "computers.0.agents.6.installed": true,
 		"computers.0.agents.0.installed": false,
 		"computers.2.agents.0.installed": true,
-		"computers.2.agents.8.installed": true,
+		"computers.2.agents.9.installed": true,
 	})
 	// Naming the idle computer probes it on demand.
 	tgIdle := r.svc.Targets(r.ctx, obj(t, `{"ref":"alma:lead1","computer":"`+idleID+`"}`))
 	expectAt(t, tgIdle, map[string]any{
 		"computers.1.agents.5.id": "opencode", "computers.1.agents.5.installed": true,
-		"computers.1.agents.8.id": "grok", "computers.1.agents.8.installed": true,
+		"computers.1.agents.9.id": "grok", "computers.1.agents.9.installed": true,
 		"computers.1.agents.0.installed": false,
 	})
 	// All newly added Herdr coding agents can be spawned and handed off to.
 	r.f.threads["lead1"].messages = []Message{{"user", "Ship it"}}
-	for _, ag := range []string{"omp", "amp", "opencode", "devin", "grok"} {
+	for _, ag := range []string{"omp", "amp", "opencode", "devin", "hermes", "grok"} {
 		c := must(r.svc.Spawn(r.ctx, obj(t, `{"lead":"alma:lead1","agent":"`+ag+`","title":"Task `+ag+`","brief":"do it"}`)))
 		expectAt(t, c, map[string]any{"agent": ag, "kind": "herdr"})
 		ho := must(r.svc.Handoff(r.ctx, obj(t, `{"from":"alma:lead1","to":{"agent":"`+ag+`"},"note":"go"}`)))
@@ -2184,5 +2202,118 @@ func TestDisconnectedPaneIsNotNeedsYou(t *testing.T) {
 	ask := &Pane{Agent: "codex", AgentStatus: "blocked", BlockedKind: "permission"}
 	if got := herdrState(&herdrPane{agent: ask.Agent, status: ask.threadStatus()}, true, false); got != "needs_you" {
 		t.Fatalf("a permission prompt: %q, want needs_you", got)
+	}
+}
+
+// A shell script reads an unquoted #2 as a comment, so the command went out
+// with no thread at all (Discord: Been).
+func TestCommandsNameThreadsWithoutAHash(t *testing.T) {
+	reply := "ok"
+	r := reportText([]reportItem{{n: 2, title: "Tests", agent: "codex", state: "done", lastReply: &reply}}, 0)
+	if !strings.Contains(r, "`alma lead read <n>`") || !strings.Contains(r, "`alma lead send <n>`") {
+		t.Errorf("the report no longer names the commands: %s", r)
+	}
+	for _, f := range []string{"core.go", "pull.go", "../legion/core.go", "../legion/ops.go", "../herdr/skillinstall.go"} {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m := regexp.MustCompile(`alma lead \w+ \[?#.{0,20}`).Find(b); m != nil {
+			t.Errorf("%s: %s", f, m)
+		}
+	}
+}
+
+func TestAttachRejectsCycles(t *testing.T) {
+	r := newRig(t)
+	for _, id := range []string{"a", "b", "c"} {
+		r.f.threads[id] = &fakeThread{title: id, state: "idle"}
+	}
+	attach := func(lead, child string) error {
+		_, err := r.svc.Attach(r.ctx, obj(t, `{"lead":"`+lead+`","child":"`+child+`"}`))
+		return err
+	}
+	reject := func(lead, child string) {
+		t.Helper()
+		before := js(r.svc.storeJSON())
+		if err := attach(lead, child); status(err) != 400 {
+			t.Errorf("attach %s under %s: got %v, want 400", child, lead, err)
+		}
+		if js(r.svc.storeJSON()) != before {
+			t.Errorf("rejecting %s under %s changed the lead store", child, lead)
+		}
+	}
+	reject("alma:a", "alma://thread/a")
+	must(r.svc.Attach(r.ctx, obj(t, `{"lead":"alma:a","child":"alma:b"}`)))
+	reject("alma:b", "alma:a")
+	must(r.svc.Attach(r.ctx, obj(t, `{"lead":"alma:b","child":"alma:c"}`)))
+	reject("alma://thread/c", "alma:a")
+	must(r.svc.Archive(r.ctx, obj(t, `{"lead":"alma:a","child":"#1"}`)))
+	reject("alma:c", "alma://thread/a")
+	// Restore b, then move c up a level. Neither creates a cycle.
+	got := must(r.svc.Attach(r.ctx, obj(t, `{"lead":"alma:a","child":"alma:b"}`)))
+	expectAt(t, got, map[string]any{"archived": false, "n": 1})
+	if err := attach("alma:a", "alma:c"); err != nil || len(r.svc.AlmaChildren("b")) != 0 || len(r.svc.AlmaChildren("a")) != 2 {
+		t.Fatalf("reparent c: %v", err)
+	}
+}
+
+func TestAttachWithExistingCycle(t *testing.T) {
+	r := newRig(t)
+	store := `{"version":2,"leads":{
+		"alma:a":{"children":[{"ref":"herdr:w1:p5"}]},
+		"herdr:w1:p5":{"children":[{"ref":"alma://thread/a"},{"ref":"alma:b"}]}
+	}}`
+	if err := os.WriteFile(filepath.Join(r.dir, "leads.json"), []byte(store), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := r.open(Options{})
+	t.Cleanup(s.Stop)
+	if _, err := s.Attach(r.ctx, obj(t, `{"lead":"alma:b","child":"alma:a"}`)); status(err) != 400 {
+		t.Fatalf("closing another cycle: %v", err)
+	}
+	// Moving the pane under an unrelated lead breaks the old cycle.
+	must(s.Attach(r.ctx, obj(t, `{"lead":"alma:lead1","child":"herdr:w1:p5"}`)))
+}
+
+type attachBarrier struct {
+	*fake
+	entered chan struct{}
+	resume  chan struct{}
+}
+
+func (h *attachBarrier) AlmaStatus(ctx context.Context, id string) *AlmaStatus {
+	if id == "other" {
+		close(h.entered)
+		<-h.resume
+	}
+	return h.fake.AlmaStatus(ctx, id)
+}
+
+func TestConcurrentOppositeAttaches(t *testing.T) {
+	r := newRig(t)
+	r.f.threads["other"] = &fakeThread{title: "Other", state: "idle"}
+	h := &attachBarrier{r.f, make(chan struct{}), make(chan struct{})}
+	s := r.open(Options{Host: h})
+	t.Cleanup(s.Stop)
+	first := obj(t, `{"lead":"alma:lead1","child":"alma:other"}`)
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.Attach(r.ctx, first)
+		result <- err
+	}()
+	// Commit the opposite link while the first attachment refreshes its child.
+	select {
+	case <-h.entered:
+	case err := <-result:
+		t.Fatalf("attach returned before refresh: %v", err)
+	}
+	_, err := s.Attach(r.ctx, obj(t, `{"lead":"alma:other","child":"alma:lead1"}`))
+	close(h.resume)
+	if got := <-result; err != nil || status(got) != 400 {
+		t.Fatalf("expected the interrupted attach to fail, got %v and %v", got, err)
+	}
+	if s.IsChild("alma:other") || !s.IsChild("alma:lead1") || s.leads["alma:lead1"] != nil {
+		t.Fatal("rejected attach changed the hierarchy")
 	}
 }

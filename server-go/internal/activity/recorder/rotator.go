@@ -20,13 +20,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 type recompressTarget struct {
@@ -84,6 +85,15 @@ func defaultRotatorConfig(maxTotal float64) rotatorConfig {
 	}
 }
 
+// quotaTarget is quotaTarget: what a pass over the cap cleans down to. It
+// is targetTotalBytes, or 75% of the cap when that is lower.
+func (c *rotatorConfig) quotaTarget() float64 {
+	if c.maxTotalBytes <= 0 {
+		return c.targetTotalBytes
+	}
+	return math.Min(c.targetTotalBytes, c.maxTotalBytes*0.75)
+}
+
 // maxRecompressPerPass is MAX_RECOMPRESS_PER_PASS.
 const maxRecompressPerPass = 60
 
@@ -103,7 +113,7 @@ type recompressed struct {
 
 type recompressor func(file string, t recompressTarget) (*recompressed, error)
 
-var sipsDim = regexp.MustCompile(`pixel(Width|Height):\s*(\d+)`)
+var sipsDim = lazyre.New(`pixel(Width|Height):\s*(\d+)`)
 
 // sipsRecompressor is sipsRecompressor (macOS, ImageIO in a child).
 func sipsRecompressor(file string, t recompressTarget) (*recompressed, error) {
@@ -405,7 +415,7 @@ func (r *rotator) runOnce() error {
 		}
 	}
 	if total > r.cfg.maxTotalBytes {
-		running := total
+		running, target := total, r.cfg.quotaTarget()
 		var oldest []snapRef
 		for _, tier := range []string{"cold", "warm", "hot"} {
 			l, err := r.listTier(db, tier, 2000)
@@ -417,7 +427,7 @@ func (r *rotator) runOnce() error {
 		sort.SliceStable(oldest, func(i, j int) bool { return oldest[i].timestamp < oldest[j].timestamp })
 		var quotaDeleteIDs []string
 		for _, s := range oldest {
-			if running <= r.cfg.targetTotalBytes {
+			if running <= target {
 				break
 			}
 			freed := deleteSnapshotFile(s.filePath)

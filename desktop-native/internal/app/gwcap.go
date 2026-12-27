@@ -22,7 +22,6 @@ package app
 
 import (
 	"bytes"
-	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,9 +48,6 @@ import (
 func init() {
 	palHooks["open-window-capture"] = func(a *App) { a.gwcOpen() }
 }
-
-//go:embed gwcap_assets/*.jpg
-var gwcAssets embed.FS
 
 // gwcPresetIDs are CAPTURE_PRESET_IDS: five photographs, then five
 // colour fields (the swatch grid's two rows).
@@ -687,7 +683,7 @@ func gwcLoadWallpaper() image.Image {
 	if err != nil {
 		return nil
 	}
-	img, _, err := image.Decode(bytes.NewReader(b))
+	img, _, err := ui.DecodeUpright(b)
 	if err != nil {
 		return nil
 	}
@@ -744,7 +740,7 @@ func gwcStoreWallpaper(src string) (image.Image, error) {
 	if err != nil {
 		return nil, err
 	}
-	img, _, err := image.Decode(bytes.NewReader(b))
+	img, _, err := ui.DecodeUpright(b)
 	if err != nil {
 		return nil, errors.New("wallpaper-read-failed")
 	}

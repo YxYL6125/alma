@@ -39,7 +39,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 	sideDock := a.ux34DockBuilding()
 	streaming := key != "" && a.generating[key]
 	submitting := a.cmp.submitting
-	if pid, ok := ux34DraftParent(key); ok && ux34Busy[pid] {
+	if ux34IsDraftKey(key) && ux34Busy[key] {
 		submitting = true
 	}
 	busy := streaming || submitting
@@ -69,6 +69,10 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		}
 	}
 	a.tkRemoteDialog(c, p) // RemoteFolderPicker (tk_remote.go)
+	// Home has the setup card (chatview_home.go), a second pane has none.
+	if noModel && (!home || a.routed != "") {
+		a.cmpNoModelHint(c, p)
+	}
 	form := ui.Column(c).Border(1, p.Border)
 	// Concentric with the window's corner (n1_wincorners.go); the hero
 	// sits mid-page and keeps the chat composer's radius.
@@ -124,8 +128,10 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 	placeholder = a.ux30Placeholder(placeholder, home)
 	// lead_ui.go: a lead chat asks for the goal
 	placeholder = a.leadPlaceholder(placeholder, key, home)
-	placeholder = a.sgPlaceholder(placeholder, key)   // ux_sg_ghost.go: the first suggestion
-	placeholder = a.ux64Placeholder(placeholder, key) // ux64_enter_continue.go
+	placeholder = a.sgPlaceholder(placeholder, key) // ux_sg_ghost.go: the first suggestion
+	if !a.cmpExpanded(key) {
+		placeholder = a.ux64Placeholder(placeholder, key) // ux64_enter_continue.go
+	}
 	if sideDock {
 		placeholder = i18n.T("chat.sideChat.inputPlaceholder", "Ask a side question…")
 	}
@@ -137,6 +143,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 			return false
 		}
 		if key != "" && key == a.current && a.msgResendEdit(s) { // messages_edit.go
+			a.cmpSetExpanded(key, false)
 			return true
 		}
 		// Up brings it back (composer_history.go) with its @-references as
@@ -149,11 +156,18 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		}
 		a.poCancel("chat:"+key, true)
 		cmpHistory.Add(key, hist)
+		a.cmpSetExpanded(key, false) // composer_expand.go: sent, it closes
 		return true
 	}
 	submitKey, _ := a.settingAt("keybindings.sendMessage").(string)
 	if submitKey == "" {
 		submitKey = "Enter"
+	}
+	expanded := a.cmpExpanded(key) // composer_expand.go: a page to write in, where Enter breaks the line
+	keyTip := func(s string) string { return s }
+	if expanded {
+		submitKey = cmpExpandSendKey(submitKey)
+		keyTip = func(s string) string { return s + " (" + kbLabel(submitKey) + ")" }
 	}
 	form.Children(func() {
 		if !home && !a.qwQuickChat() {
@@ -169,11 +183,17 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		a.cmpAttachments(c, p, key)
 		// pk_stage.go: staged element picks
 		a.pkChips(c, p, key)
-		w4Grip := a.w4ComposerGrip(c, p, key) // w4_grip.go: the h-1.5 resize handle
+		w4Grip := !expanded && a.w4ComposerGrip(c, p, key, form, formR) // w4_grip.go: the h-1.5 resize handle
 		var ta ui.Element
 		cmpSvc := c.Services() // the paste's clipboard (z5)
-		ta = ui.TextAreaBase(c, &text).Lines(2, 10).Placeholder(placeholder).Label(cmpFieldName(home)).AutoFocus().TextColor(p.Foreground).
-			Margin(4.875, 0, 0, 0).Padding(9.75, 9.8).FontSize(textSm).LineHeight(lhSm). // textarea top = form top + 5.875 with the 1px border (h-1.5 grip); p1: py 9.75 (was 4.9 / 9.7)
+		taBox := ui.Box(c.Key("cmp-ta")).FillWidth()
+		taPadR := float32(cmpExpandPad) // the expand button's room
+		if a.qwQuickChat() {
+			taPadR = 9.8
+		}
+		taBox.Children(func() { ta = ui.TextAreaBase(c, &text) })
+		ta.Lines(2, 10).Placeholder(placeholder).Label(cmpFieldName(home)).AutoFocus().TextColor(p.Foreground).
+			Margin(4.875, 0, 0, 0).Padding(9.75, taPadR, 9.75, 9.8).FontSize(textSm).LineHeight(lhSm). // textarea top = form top + 5.875 with the 1px border (h-1.5 grip); p1: py 9.75 (was 4.9 / 9.7)
 			Background(ui.Transparent).BorderWidth(0).Disabled(noModel).
 			OnPaste(func(s string) bool { return a.cmpPaste(cmpSvc, key, s) }).
 			OnTextKey(func(k ui.TextKey) bool {
@@ -217,6 +237,10 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 					return true
 				}
 				if a.n3aReplyEsc(key, k) { // n3a_reply.go
+					return true
+				}
+				if expanded && k.Key == ui.KeyEscape && k.Mods == 0 { // composer_expand.go
+					a.update(func() { a.cmpSetExpanded(key, false) })
 					return true
 				}
 				if a.ux15BackgroundKey(k, submitKey) { // ⌘⌥↩ sends and stays clear of the thread (ux15_keys.go)
@@ -288,6 +312,14 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 		w3Field(ta)                // w3_retro.go
 		// x1_composer.go: max-h-[6lh] without a custom height
 		a.x1ComposerHeight(ta, key)
+		a.cmpExpandHeight(c, ta, key, sxRestH, home) // composer_expand.go
+		if !a.qwQuickChat() && !noModel {
+			top := float32(4.9)
+			if !w4Grip {
+				top += 4.875 // the text area's own margin
+			}
+			taBox.Children(func() { a.cmpExpandButton(c, p, taBox, form, ta, key, top) })
+		}
 		if f := a.cmp.refFocus; f != nil && *f == key {
 			ta.Focus() // insertReferenceTokens' focus (cmpRefInsertExternal)
 			a.cmp.refFocus = nil
@@ -377,8 +409,10 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 					a.cmpImageAspect(c, p, key, m, busy)
 				}
 				a.cmpModelChip(c, p, key, cur, showLabel)
+				if !home && !qc {
+					a.contextGauge(c, p) // a side chat has it too (Discord: Kayphoon)
+				}
 				if !home && !qc && !sideDock {
-					a.contextGauge(c, p)
 					a.qwPlStatusBar(c, p) // PluginStatusBarInline (qw_pl_statusbar.go)
 				}
 			})
@@ -401,7 +435,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 					a.cmpSubmitButton(c, p, "submitted", true, i18n.T("chat.stopping", "Stopping…"), func() {})
 				} else {
 					tip := i18n.T("chat.stopGeneration", "Stop generation")
-					if !qc { // Quick Chat's Esc closes the window (qw_qc.go)
+					if !qc && !expanded { // Quick Chat's Esc closes the window (qw_qc.go), an opened composer's the composer
 						tip += " (Esc)"
 					}
 					a.cmpSubmitButton(c, p, "streaming", false, i18n.T("chat.stopGeneration", "Stop generation"), func() { a.ux1Stop(key) }, tip)
@@ -415,7 +449,7 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 						if submit(text) {
 							text = ""
 						}
-					}, tip)
+					}, keyTip(tip))
 				}
 			} else {
 				status := "ready"
@@ -429,7 +463,9 @@ func (a *App) composer(c *ui.Context, p *theme.Palette, home bool) {
 				var tip []string
 				if a.cmpCompacting(key) {
 					label = i18n.T("chat.queueMessage", "Queue message")
-					tip = []string{i18n.T("chat.queueMessageHint", "Queue message")}
+					tip = []string{keyTip(i18n.T("chat.queueMessageHint", "Queue message"))}
+				} else if expanded {
+					tip = []string{keyTip(label)}
 				}
 				a.cmpSubmitButton(c, p, status, !a.cmpCanSubmit(key, text) || a.ux1Guard(key) || a.ux1PointerGuard(key), label, func() {
 					if submit(text) {
@@ -595,6 +631,42 @@ func (a *App) cmpSubmitButton(c *ui.Context, p *theme.Palette, status string, di
 	if b.Clicked() && !disabled {
 		fn()
 	}
+}
+
+// cmpNoModelHint is the line beside a composer disabled for lack of a
+// usable model: why it is disabled and the way to fix it.
+func (a *App) cmpNoModelHint(c *ui.Context, p *theme.Palette) {
+	if a.client == nil || !a.cvNoModel() {
+		return
+	}
+	a.cvProvCheck()
+	reason := i18n.T("chat.noModel", "No model is available")
+	action := i18n.T("chat.openSettings", "Open Settings")
+	if a.cv.provKnown {
+		if a.cv.provNone {
+			reason = i18n.T("main.quickSetup.title", "Connect a model to start chatting")
+		} else {
+			reason = i18n.T("main.quickSetup.noEnabledTitle", "No models are enabled")
+			action = i18n.T("main.quickSetup.enableModels", "Enable models in Settings")
+		}
+	}
+	ui.Row(c.Key("cmp-no-model")).Margin(0, 0, 6.5, 0).Gap(6.5).AlignItems(ui.Center).Wrap().Children(func() {
+		ui.Text(c, reason).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground)
+		b := ui.ButtonBase(c.Key("cmp-no-model-action")).Label(action).Shrink(0)
+		col := p.Primary
+		if b.Hovered() {
+			col = p.Primary.Alpha(0.8)
+		}
+		b.Children(func() {
+			t := ui.Text(c, action).FontSize(textXs).LineHeight(lhXs).FontWeight(500).TextColor(col)
+			if b.Hovered() {
+				t.Underline()
+			}
+		})
+		if b.Clicked() {
+			a.showSettings("providers", "")
+		}
+	})
 }
 
 // cmpToolbarLabelMin is Tailwind's @xl container size (36rem at the
@@ -781,12 +853,21 @@ func (a *App) fetchContextUsage(threadID, model string) {
 	if cl == nil {
 		return
 	}
+	if a.ctxSeq == nil {
+		a.ctxSeq = map[string]uint64{}
+	}
+	a.ctxSeq[threadID]++
+	seq := a.ctxSeq[threadID]
 	go func() {
 		u, err := cl.ContextUsage(a.ctx, threadID, model)
 		if err != nil {
 			return
 		}
 		a.update(func() {
+			// A newer fetch or live context_usage_update landed while this request was in flight.
+			if a.ctxSeq[threadID] != seq {
+				return
+			}
 			if a.ctxUsage == nil {
 				a.ctxUsage = map[string]*api.ContextUsage{}
 			}

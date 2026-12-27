@@ -108,6 +108,7 @@ type artState struct {
 
 	// badges
 	git        *api.ArtGitStatus
+	gitRepos   map[string]string // a workspace's chosen repository (artifacts_git_repos.go)
 	fileWrites []json.RawMessage // /api/threads/:id/file-writes rows
 	preview    *api.ArtPreviewInfo
 	pollAt     time.Time
@@ -635,9 +636,16 @@ func (a *App) artPoll() {
 	}
 	s.polling = true
 	s.pollAt = time.Now().Add(artPollInterval)
-	ws, th := s.wsID, s.threadID
+	ws, th, repo := s.wsID, s.threadID, s.gitRepo(s.wsID)
+	// The Commit tab, while it shows, asks for the status twice as often and
+	// sets the badge too: the same git status need not run a third time.
+	fresh := s.gitp.ws == ws && s.gitp.status != nil && time.Now().Before(s.gitp.statusAt.Add(time.Second))
 	go func() {
-		g, gerr := c.ArtGitStatus(a.ctx, ws, false)
+		var g *api.ArtGitStatus
+		var gerr error
+		if !fresh {
+			g, gerr = c.InRepo(repo).ArtGitStatus(a.ctx, ws, false)
+		}
 		var fw []json.RawMessage
 		var ferr error
 		if artIsHd(th) {
@@ -651,7 +659,7 @@ func (a *App) artPoll() {
 			if s.wsID != ws {
 				return
 			}
-			if gerr == nil {
+			if g != nil && gerr == nil && s.gitRepo(ws) == repo {
 				s.git = g
 			}
 			if ferr == nil {

@@ -101,6 +101,8 @@ func msgSignature(m *api.Message, streaming bool) string {
 	fmt.Fprintf(&b, "%d|%t|", len(m.Message.Parts), streaming)
 	for i := range m.Message.Parts {
 		pt := &m.Message.Parts[i]
+		b.WriteString(pt.Type)
+		b.WriteByte(':')
 		b.WriteString(pt.State)
 		b.WriteByte(',')
 	}
@@ -714,7 +716,7 @@ func (a *App) msgActivity(c *ui.Context, p *theme.Palette, m *api.Message, g *ms
 	if allThinking && !live {
 		held = false
 	}
-	// Auto-collapse reasoning keeps the running turn's thinking folded to
+	// Fold thinking (Settings) keeps the running turn's thinking folded to
 	// one line until it is opened, while a non-thinking step (tool call)
 	// running now still shows on its own so progress stays in sight with
 	// prior thinking and steps folded (Discord: Freedom #869, 光明). A tool
@@ -1051,6 +1053,7 @@ func (a *App) msgPhaseBody(c *ui.Context, p *theme.Palette, m *api.Message, segK
 		}
 		wrap.Children(func() {
 			if a.msgToolRow(c, p, msgRowHeld(pt, a.msgHeld(pt)), open).Clicked() && !forced {
+				a.w5FloorLetGo(c)
 				s.rows[rowKey] = !open
 			}
 			a.msgCollapse(c, rowKey+"/detail", open, func() {

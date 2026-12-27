@@ -23,7 +23,6 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -35,6 +34,8 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
+	"github.com/yetone/alma/server-go/internal/originguard"
 	"github.com/yetone/alma/server-go/internal/remotehosts"
 	"github.com/yetone/alma/server-go/internal/router"
 	"github.com/yetone/alma/server-go/internal/wshub"
@@ -138,7 +139,7 @@ func jsSliceTail(s string, n int) string {
 	return string(utf16.Decode(u[len(u)-n:]))
 }
 
-var ansiRE = regexp.MustCompile("\x1B(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])")
+var ansiRE = lazyre.New("\x1B(?:[@-Z\\\\-_]|\\[[0-?]*[ -/]*[@-~])")
 
 func stripAnsi(s string) string { return ansiRE.ReplaceAllString(s, "") }
 
@@ -303,7 +304,7 @@ const antiScrollScript = `<script>
 })();
 </script>`
 
-var bodyTagRE = regexp.MustCompile(`<body([^>]*)>`)
+var bodyTagRE = lazyre.New(`<body([^>]*)>`)
 
 func injectAntiScrollScript(html string) string {
 	if strings.Contains(html, "</head>") {
@@ -353,9 +354,6 @@ func previewSeps() string {
 func staticHandler(root, entry string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Access-Control-Allow-Origin", "*")
-		h.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-		h.Set("Access-Control-Allow-Headers", "*")
 		bare := func(code int, body string) {
 			h["Content-Type"] = nil // writeHead(code) names none
 			w.WriteHeader(code)
@@ -374,6 +372,17 @@ func staticHandler(root, entry string) http.Handler {
 			w.WriteHeader(200)
 			_, _ = w.Write([]byte(injectAntiScrollScript(page)))
 		}
+		ok, cors := originguard.Preview(r)
+		if !ok {
+			bare(403, "Forbidden")
+			return
+		}
+		h.Set("Vary", "Origin")
+		if cors != "" {
+			h.Set("Access-Control-Allow-Origin", cors)
+			h.Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+			h.Set("Access-Control-Allow-Headers", "*")
+		}
 		if r.Method == http.MethodOptions {
 			bare(204, "")
 			return
@@ -385,7 +394,7 @@ func staticHandler(root, entry string) http.Handler {
 		if i := strings.IndexByte(u, '?'); i >= 0 {
 			u = u[:i]
 		}
-		u, ok := decodeURIComponent(u)
+		u, ok = decodeURIComponent(u)
 		if !ok {
 			bare(400, "Bad Request")
 			return
@@ -406,18 +415,25 @@ func staticHandler(root, entry string) http.Handler {
 			text(500, "Internal Server Error")
 			return
 		}
-		st, err := os.Stat(file)
-		if dirLike || err != nil || !st.Mode().IsRegular() {
+		data, err := previewRead(root, file)
+		if errors.Is(err, errPreviewOutside) {
+			bare(403, "Forbidden")
+			return
+		}
+		if dirLike || errors.Is(err, errPreviewNoFile) {
 			fallback := entry
 			if fallback == "" {
 				fallback = "index.html"
 			}
-			data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(fallback)))
-			if err != nil {
+			data, err := previewRead(root, filepath.Join(root, filepath.FromSlash(fallback)))
+			switch {
+			case errors.Is(err, errPreviewOutside):
+				bare(403, "Forbidden")
+			case err != nil:
 				text(404, "Not Found")
-				return
+			default:
+				html("text/html; charset=utf-8", jsonx.DecodeUTF8(data))
 			}
-			html("text/html; charset=utf-8", jsonx.DecodeUTF8(data))
 			return
 		}
 		ext := strings.ToLower(jsExtname(file))
@@ -425,7 +441,6 @@ func staticHandler(root, entry string) http.Handler {
 		if !known {
 			ct = "application/octet-stream"
 		}
-		data, err := os.ReadFile(file)
 		if err != nil {
 			text(500, "Internal Server Error")
 			return
@@ -439,6 +454,46 @@ func staticHandler(root, entry string) http.Handler {
 		w.WriteHeader(200)
 		_, _ = w.Write(data)
 	})
+}
+
+var (
+	errPreviewOutside = errors.New("outside the previewed folder")
+	errPreviewNoFile  = errors.New("no such file")
+)
+
+// previewRead reads file, a path under root. A link in the folder is
+// followed as long as what it leads to is in the folder too (pnpm's
+// node_modules); one that leads out is errPreviewOutside, whether or not
+// anything is there. The file is opened through an os.Root, so a link put in
+// place after the look is not followed out either.
+func previewRead(root, file string) ([]byte, error) {
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, errPreviewNoFile
+	}
+	real, err := realish(file)
+	if err != nil {
+		// A drive EvalSymlinks cannot read (Windows): the path as it is,
+		// which os.Root checks on its own.
+		realRoot, real = filepath.Clean(root), filepath.Clean(file)
+	}
+	if !within(realRoot, real) {
+		return nil, errPreviewOutside
+	}
+	rel, err := filepath.Rel(realRoot, real)
+	if err != nil {
+		return nil, errPreviewOutside
+	}
+	dir, err := os.OpenRoot(realRoot)
+	if err != nil {
+		return nil, errPreviewNoFile
+	}
+	defer dir.Close()
+	st, err := dir.Stat(rel)
+	if err != nil || !st.Mode().IsRegular() {
+		return nil, errPreviewNoFile
+	}
+	return dir.ReadFile(rel)
 }
 
 // previewJoin is path.join(root, path.normalize(u)) with isPathWithin:
@@ -809,13 +864,13 @@ func (pm *previewManager) installDeps(id, root, bun string, info *previewInfo) e
 }
 
 var (
-	viteReadyRE       = regexp.MustCompile(`Local:\s+http://localhost:(\d+)`)
-	devReadyRE        = regexp.MustCompile(`localhost:(\d+)|http://[\w.]+:(\d+)`)
-	remoteViteReadyRE = regexp.MustCompile(`Local:\s+http://localhost:(\d+)|Local:\s+http://127\.0\.0\.1:(\d+)`)
-	staticReadyRE     = regexp.MustCompile(`Serving HTTP`)
+	viteReadyRE       = lazyre.New(`Local:\s+http://localhost:(\d+)`)
+	devReadyRE        = lazyre.New(`localhost:(\d+)|http://[\w.]+:(\d+)`)
+	remoteViteReadyRE = lazyre.New(`Local:\s+http://localhost:(\d+)|Local:\s+http://127\.0\.0\.1:(\d+)`)
+	staticReadyRE     = lazyre.New(`Serving HTTP`)
 )
 
-func matchPort(re *regexp.Regexp) func(string) (bool, string) {
+func matchPort(re *lazyre.Regexp) func(string) (bool, string) {
 	return func(s string) (bool, string) {
 		m := re.FindStringSubmatch(s)
 		if m == nil {
@@ -917,7 +972,7 @@ func viteOrDev(pkg any) (vite, dev bool) {
 	return false, ok && jsonx.Truthy(sc.Val("dev"))
 }
 
-var pkgProbeRE = regexp.MustCompile(`(?s)__ALMA_PKG__\n(.*?)\n?__ALMA_PKG_END__`)
+var pkgProbeRE = lazyre.New(`(?s)__ALMA_PKG__\n(.*?)\n?__ALMA_PKG_END__`)
 
 func parseRemoteProbe(out string, e entryArg, staticOnly bool) remoteConfig {
 	pm := "npm"
@@ -1034,7 +1089,7 @@ func (pm *previewManager) startRemote(id, root, hostID string, host *remotehosts
 
 // --- routes ---
 
-var loneSurrogateRE = regexp.MustCompile(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
+var loneSurrogateRE = lazyre.New(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
 
 // previewBody is `req.body || {}` for start: nil when express.json()
 // would not hand the handler a parsed body Go reads the same way.

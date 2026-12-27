@@ -154,6 +154,7 @@ func (rt *engine) dragMove(x, y float32) {
 			done := options.Done
 			options.Done = func(result transfer.Result) {
 				rt.drag = nil
+				rt.buttonHeld = false // alma patch: the system took the release
 				if p := rt.pressed; p != nil {
 					p.pressed = false
 					rt.pressed = nil
@@ -226,7 +227,7 @@ func (rt *engine) handPress(x, y float32) *state {
 	s.pressed = false
 	a.pressed, a.pressMods, a.pressPending = true, s.pressMods, true
 	a.pressX, a.pressY = a.local(px, py)
-	a.drag.reset(rt.now(), px, py)
+	a.pressAt(rt.now(), px, py)
 	return a
 }
 

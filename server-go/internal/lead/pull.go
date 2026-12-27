@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // Pull is a pull request as GitHub has it.
@@ -157,8 +158,8 @@ func (s *Service) atRest(c *childRec) bool {
 // ── What a thread said ───────────────────────────────────────────────
 
 var (
-	pullURLRe = regexp.MustCompile(`https?://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)`)
-	shaRe     = regexp.MustCompile(`\b[0-9a-f]{7,40}\b`)
+	pullURLRe = lazyre.New(`https?://([A-Za-z0-9.-]+)/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)`)
+	shaRe     = lazyre.New(`\b[0-9a-f]{7,40}\b`)
 )
 
 // pullsSaid is the pull requests msgs name, latest first, the folder's too
@@ -663,7 +664,7 @@ func gaveUpText(n int, title string, tries int, p *Pull, gone bool) string {
 		failed = " Failing: " + strings.Join(p.Failed, ", ") + "."
 	}
 	return "<lead-report> The CI of " + pr + " (" + p.URL + ") still fails, " + why + ". The pull request is thread #" + itoa(n) + "'s (\"" + title + "\")." + failed + "\n\n" +
-		"Alma does not send it back again. Read what the thread found (`alma lead read #" + itoa(n) + "`), then send it on if you see a way, or tell the user what fails and what they can do about it. </lead-report>"
+		"Alma does not send it back again. Read what the thread found (`alma lead read " + itoa(n) + "`), then send it on if you see a way, or tell the user what fails and what they can do about it. </lead-report>"
 }
 
 func times(n int) string {

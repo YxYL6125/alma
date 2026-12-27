@@ -21,7 +21,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +28,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -91,7 +91,7 @@ func ux35Put(path string, p *ux35Proj) {
 
 // ---- what a project declares ----
 
-var ux35MakeRE = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:([^=]|$)`)
+var ux35MakeRE = lazyre.New(`^([A-Za-z0-9][A-Za-z0-9_.-]*)\s*:([^=]|$)`)
 
 // ux35Common is the order package.json scripts are offered in.
 var ux35Common = map[string]int{"dev": 0, "start": 1, "build": 2, "test": 3, "lint": 4, "typecheck": 5, "format": 6}
@@ -221,28 +221,30 @@ func (a *App) ux35RunBound(act ux35Action) {
 	// project finds it under the same tab, so parallel threads share one
 	// dev server rather than each hiding its own.
 	ws, seq := s.wsID, st.loadSeq
-	go func() {
-		id, err := c.ArtTerminalCreate(a.ctx, ws, "", act.Name)
-		a.update(func() {
+	a.artTermSized(st, func(cols, rows int) {
+		go func() {
+			id, err := c.ArtTerminalCreateAt(a.ctx, ws, "", act.Name, "", cols, rows)
+			a.update(func() {
+				if err != nil {
+					a.showError(err.Error())
+					return
+				}
+				if st.loadSeq != seq {
+					return
+				}
+				if st.find(id) == nil {
+					st.add(a, id, act.Name).project = true
+				}
+				st.active, st.focusReq = id, true
+			})
 			if err != nil {
-				a.showError(err.Error())
 				return
 			}
-			if st.loadSeq != seq {
-				return
-			}
-			if st.find(id) == nil {
-				st.add(a, id, act.Name).project = true
-			}
-			st.active, st.focusReq = id, true
-		})
-		if err != nil {
-			return
-		}
-		// The shell prints its prompt first (artA3TermSSH waits the same).
-		time.Sleep(600 * time.Millisecond)
-		_ = c.ArtTerminalInput(a.ctx, id, act.Command+"\r")
-	}()
+			// The shell prints its prompt first (artA3TermSSH waits the same).
+			time.Sleep(600 * time.Millisecond)
+			_ = c.ArtTerminalInput(a.ctx, id, act.Command+"\r")
+		}()
+	})
 }
 
 // ux35Tick runs a waiting action once the dock has bound its thread's

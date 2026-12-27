@@ -6,11 +6,11 @@ package memories
 import (
 	"errors"
 	"math"
-	"regexp"
 	"sort"
 	"strconv"
 	"time"
 
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/yetone/alma/server-go/internal/cron"
@@ -23,7 +23,7 @@ const memoryTimeRules = `Preserve original message sent-at timestamps and known 
 // localDateKey is localDateKey(date): the local calendar day.
 func localDateKey(t time.Time) string { return t.Local().Format("2006-01-02") }
 
-var dailyTimeRE = regexp.MustCompile(`^(\d{1,2}):(\d{2})$`)
+var dailyTimeRE = lazyre.New(`^(\d{1,2}):(\d{2})$`)
 
 // parseDailyTime is parseDailyTime(value) on a string; ok false for null.
 func parseDailyTime(v any) (hour, minute int, ok bool) {
@@ -90,7 +90,7 @@ type synthItem struct {
 	durability string
 }
 
-var firstObjectRE = regexp.MustCompile(`\{[\s\S]*\}`)
+var firstObjectRE = lazyre.New(`\{[\s\S]*\}`)
 
 // parseMergeResponse is parseMergeResponse(text, cluster).
 func parseMergeResponse(text string, cluster []*sleepMemory) (deleteIDs []string, synth []synthItem) {
@@ -145,7 +145,7 @@ func parseMergeResponse(text string, cluster []*sleepMemory) (deleteIDs []string
 	return deleteIDs, synth
 }
 
-var jsWhitespace = regexp.MustCompile(`[\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]+`)
+var jsWhitespace = lazyre.New(`[\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}]+`)
 
 // normalizeMemoryContent is s.normalize('NFC').replace(/\s+/g, ' ').trim().
 func normalizeMemoryContent(s string) string {
@@ -183,9 +183,8 @@ func orZero(v any) float64 {
 	return jsonx.ToNumber(v)
 }
 
-// rankScore is survivorRank / pickSurvivorScore (namespaced adds the
-// userId bonus).
-func rankScore(m *sleepMemory, namespaced bool) (float64, error) {
+// rankScore is survivorRank.
+func rankScore(m *sleepMemory) (float64, error) {
 	meta, err := metaObject(m.metadata)
 	if err != nil {
 		return 0, err
@@ -193,9 +192,6 @@ func rankScore(m *sleepMemory, namespaced bool) (float64, error) {
 	score := 0.0
 	if meta.Val("durability") == "permanent" {
 		score = 1_000_000
-	}
-	if namespaced && m.userID != "" {
-		score += 100_000
 	}
 	importance := orZero(meta.Val("importance")) * 1000
 	access := math.Min(orZero(meta.Val("accessCount")), 10_000)
@@ -205,10 +201,10 @@ func rankScore(m *sleepMemory, namespaced bool) (float64, error) {
 
 // sortByRank sorts a copy of ms by rank, highest first, as Array#sort
 // with (a, b) => rank(b) - rank(a) does (stable; NaN compares equal).
-func sortByRank(ms []*sleepMemory, namespaced bool) ([]*sleepMemory, error) {
+func sortByRank(ms []*sleepMemory) ([]*sleepMemory, error) {
 	ranks := make(map[*sleepMemory]float64, len(ms))
 	for _, m := range ms {
-		r, err := rankScore(m, namespaced)
+		r, err := rankScore(m)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +233,7 @@ var utcAliases = map[string]bool{
 	"Etc/GMT+0": true, "Etc/GMT-0": true, "GMT+0": true, "GMT-0": true, "Etc/Greenwich": true, "Greenwich": true,
 }
 
-var zoneNameRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
+var zoneNameRE = lazyre.New(`^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+){0,2}$`)
 
 // validMessageTimeZone is validMessageTimeZone(value): an IANA name Go's
 // zone database knows ("" otherwise). Deviation: Intl also canonicalizes

@@ -28,7 +28,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -36,6 +35,8 @@ import (
 	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
+	"github.com/yetone/alma/server-go/internal/memplatform"
 )
 
 // EnvNodeGroupMedia keeps the group media in Node.
@@ -322,7 +323,7 @@ func (b *Bot) detectedMediaJob(body *jsonx.Object) error {
 	if username != "" {
 		senderTag = " (@" + username + ")"
 	}
-	senderPrefix := "[From: " + senderName + senderTag + " [id:" + jsonx.FormatNumber(userID) + "] [msg:" + jsonx.FormatNumber(float64(messageID)) + "]]"
+	senderPrefix := "[From: " + memplatform.SenderName(senderName) + senderTag + " [id:" + jsonx.FormatNumber(userID) + "] [msg:" + jsonx.FormatNumber(float64(messageID)) + "]]"
 	m := inboundMessage{chatID: int64(chatID), userID: int64(userID), username: username, messageID: messageID, topicID: topicID}
 	trimmed := jsonx.TrimJS(caption)
 	orText := or2(text, caption)
@@ -443,7 +444,7 @@ func (b *Bot) detectedMediaJob(body *jsonx.Object) error {
 	return nil
 }
 
-var recentPhotoTS = regexp.MustCompile(`_photo_([0-9]+)\.`)
+var recentPhotoTS = lazyre.New(`_photo_([0-9]+)\.`)
 
 // recentGroupImages is collectRecentGroupImages: the chat's
 // `<chatId>_photo_<ms>.(jpg|jpeg|png)` files under groups/media sent within

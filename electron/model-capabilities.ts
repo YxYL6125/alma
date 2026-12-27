@@ -33,6 +33,8 @@ export interface ModelCapabilities {
     vision?: boolean;
     /** Model can generate images as output */
     imageOutput?: boolean;
+    /** Model turns text into vectors (/embeddings) and does not chat */
+    embedding?: boolean;
     /** Model natively supports function/tool calling */
     functionCalling?: boolean;
     /** Model supports function calling via XML middleware (when native functionCalling is false) */
@@ -52,6 +54,8 @@ export interface ModelCapabilities {
     acpEffortLevels?: string[];
     /** ACP: the agent offers a Fast switch for the model (codex-acp "fast-mode"); the chat's Fast goes to it */
     acpFastMode?: boolean;
+    /** ACP: it offers Ultrafast above Fast; false: a session had none, whatever Codex's catalog says */
+    acpUltrafast?: boolean;
     /** Service tiers offered beyond the default; 'priority' = Fast mode */
     serviceTiers?: string[];
     /** The tier used when a chat makes no choice (e.g. the plugin's own Fast setting). */
@@ -1235,7 +1239,7 @@ export interface GetCapabilitiesOptions {
 
 /** {@link GetCapabilitiesOptions.gatewayTakesTools}: an unknown `functionCalling` on a chat model becomes `true`. */
 export function withGatewayToolCalling(capabilities: ModelCapabilities): ModelCapabilities {
-    if (capabilities.functionCalling !== undefined || capabilities.imageOutput === true) return capabilities;
+    if (capabilities.functionCalling !== undefined || capabilities.imageOutput === true || capabilities.embedding === true) return capabilities;
     const next: ModelCapabilities = { ...capabilities, functionCalling: true };
     delete next.functionCallingViaXml;
     return next;
@@ -1293,7 +1297,8 @@ export async function getModelCapabilitiesWithOverrides(modelId: string, provide
               ? withLookedUpMissing(injectedAuto, await getModelCapabilities(modelId, providerType))
               : injectedAuto;
     let autoCapabilities = await applyProviderCatalogCapabilities(providerType, modelId, resolvedAutoCapabilities);
-    if (gatewayTakesTools && userCapabilities?.imageOutput !== true) autoCapabilities = withGatewayToolCalling(autoCapabilities);
+    if (gatewayTakesTools && userCapabilities?.imageOutput !== true && userCapabilities?.embedding !== true)
+        autoCapabilities = withGatewayToolCalling(autoCapabilities);
 
     // If no user customizations, return auto capabilities
     if (!userCapabilities || Object.keys(userCapabilities).length === 0) {
@@ -1355,7 +1360,8 @@ export function getModelCapabilitiesWithOverridesSync(modelId: string, providerT
     for (const { pattern, overrides } of HARDCODED_CAPABILITY_OVERRIDES) {
         if (pattern.test(modelId)) autoCapabilities = { ...autoCapabilities, ...overrides };
     }
-    if (gatewayTakesTools && userCapabilities?.imageOutput !== true) autoCapabilities = withGatewayToolCalling(autoCapabilities);
+    if (gatewayTakesTools && userCapabilities?.imageOutput !== true && userCapabilities?.embedding !== true)
+        autoCapabilities = withGatewayToolCalling(autoCapabilities);
 
     // If no user customizations, return auto capabilities
     if (!userCapabilities || Object.keys(userCapabilities).length === 0) {

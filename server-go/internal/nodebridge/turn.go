@@ -305,7 +305,7 @@ type TurnNativeWeb struct {
 // resolved it: the shell, its args, the running CLI's directory (bound onto
 // PATH), the environment (getEnhancedEnv + CI + DEBIAN_FRONTEND), the scratch
 // dir (the cwd fallback), RTK's prefix and database, and the thread's channel
-// chat id (ALMA_CHAT_ID).
+// chat id (ALMA_CHAT_ID; a turn sent in the app gets none, turns.sentFromApp).
 type TurnNativeBash struct {
 	Shell      string            `json:"shell"`
 	ShellArgs  []string          `json:"shellArgs"`
@@ -781,6 +781,9 @@ type TurnOutcome struct {
 	LastStreamAtMs           *float64        `json:"lastStreamAtMs,omitempty"`
 	AlmaNotificationOverview *string         `json:"almaNotificationOverview,omitempty"`
 	TotalUsage               json.RawMessage `json:"totalUsage,omitempty"`
+	// ACPContextTokens is the agent's latest usage_update.used for this turn
+	// (avoids double-counting cumulative outputTokens in context size checks).
+	ACPContextTokens         int             `json:"acpContextTokens,omitempty"`
 	AllSteps                 json.RawMessage `json:"allSteps,omitempty"`
 	CacheWriteInputTokens    *float64        `json:"cacheWriteInputTokens,omitempty"`
 	// LoadedTools (StickyTools): the tools the turn ended with active, its
@@ -1025,6 +1028,11 @@ type TurnRetryState struct {
 	// turn.thinkingDisabledForGeneration, which outlives the attempt.
 	ThinkingRetries  int  `json:"thinkingRetries,omitempty"`
 	ThinkingDisabled bool `json:"thinkingDisabled,omitempty"`
+	// Model is the fallback model the generation moved to (chat.fallbackModels:
+	// turns/fallback.go), "" while it runs on the send's own; Tried are the
+	// models it left behind, the send's first.
+	Model string   `json:"model,omitempty"`
+	Tried []string `json:"tried,omitempty"`
 }
 
 // Retry branches (TurnFinishResponse.Retry).

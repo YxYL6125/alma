@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 )
 
 // ChatBackend reaches one host: Base is http://127.0.0.1:port for this
@@ -122,7 +124,12 @@ func (b *ChatBackend) Post(ctx context.Context, path string, body any) (ChatResp
 // server's code for it when it gave one.
 type ChatAgentError struct{ Msg, Code string }
 
-func (e *ChatAgentError) Error() string { return e.Msg }
+func (e *ChatAgentError) Error() string {
+	if e.Code == "open_elsewhere" { // the server's words are English (X: @elespitter)
+		return i18n.T("herdr.composer.openElsewhere", "This conversation is open in another app, such as ChatGPT on that computer, so Codex can't write to it here. Close it there, then send again.")
+	}
+	return e.Msg
+}
 
 func chatJmap(v any) map[string]any { m, _ := v.(map[string]any); return m }
 
@@ -429,7 +436,7 @@ func (b *ChatBackend) SubagentTail(ctx context.Context, paneID, toolID string, l
 
 // reHcBlocked is herdr-core's own refusal, "t13 is blocked (permission)",
 // from an Alma that passes it on without a code.
-var reHcBlocked = regexp.MustCompile(`^\S+ is blocked \([\w-]+\)$`)
+var reHcBlocked = lazyre.New(`^\S+ is blocked \([\w-]+\)$`)
 
 // AgentBlocked: the message was refused because the agent waits on the
 // person (agent_blocked; herdr-core's "is blocked (permission)"). Its words

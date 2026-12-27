@@ -2,7 +2,6 @@ package app
 
 import (
 	"bytes"
-	"image"
 	"image/png"
 	"net/http"
 	"os"
@@ -409,7 +408,7 @@ func (a *App) gwLbArea(c *ui.Context, pic *gwPic, loadErr string) {
 			if pic.w > 0 && pic.h > 0 && maxW > 0 && maxH > 0 {
 				s := min(1, maxW/pic.w, maxH/pic.h)
 				lb.imgW, lb.imgH = pic.w*s, pic.h*s
-				img := ui.Image(c, pic.src).Size(pic.w*s, pic.h*s).Fit(ui.Contain).Radius(8.125).TransformOrigin(0.5, 0.5)
+				img := movingImage(c, pic.src, pic.play).Size(pic.w*s, pic.h*s).Fit(ui.Contain).Radius(8.125).TransformOrigin(0.5, 0.5)
 				cur := ui.CursorGrab
 				if lb.panning {
 					cur = ui.CursorGrabbing
@@ -493,7 +492,7 @@ func (a *App) gwLbCopy(data []byte) {
 	go func() {
 		b := data
 		if !bytes.HasPrefix(b, []byte("\x89PNG")) {
-			img, _, err := image.Decode(bytes.NewReader(data))
+			img, _, err := ui.DecodeUpright(data)
 			if err != nil {
 				a.update(func() { a.mxGwLbFailed(true) })
 				return

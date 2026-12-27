@@ -21,6 +21,8 @@ import (
 	"github.com/yetone/alma/server-go/internal/discord"
 	"github.com/yetone/alma/server-go/internal/embeddings"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
+	"github.com/yetone/alma/server-go/internal/memplatform"
 	"github.com/yetone/alma/server-go/internal/providers"
 	"github.com/yetone/alma/server-go/internal/speechcfg"
 	"github.com/yetone/alma/server-go/internal/toolgen"
@@ -55,6 +57,7 @@ type intake struct {
 	skipped      map[string][]*jsonx.Object
 	pending      map[string][]pendItem
 	timers       map[string]*time.Timer
+	dms          map[string]dmAnswer // who may write directly (dmgate.go)
 }
 
 func newIntake() *intake {
@@ -63,6 +66,7 @@ func newIntake() *intake {
 		skipped:  map[string][]*jsonx.Object{},
 		pending:  map[string][]pendItem{},
 		timers:   map[string]*time.Timer{},
+		dms:      map[string]dmAnswer{},
 	}
 }
 
@@ -288,8 +292,8 @@ func (b *Bot) forgetMessage(channelID, messageID string) {
 }
 
 var (
-	reImageExt = regexp.MustCompile(`(?i)\.(jpg|jpeg|png|gif|webp|bmp)$`)
-	reAudioExt = regexp.MustCompile(`(?i)\.(ogg|mp3|wav|m4a|opus|flac|aac|weba)$`)
+	reImageExt = lazyre.New(`(?i)\.(jpg|jpeg|png|gif|webp|bmp)$`)
+	reAudioExt = lazyre.New(`(?i)\.(ogg|mp3|wav|m4a|opus|flac|aac|weba)$`)
 )
 
 // jsExtname is path.extname.
@@ -482,8 +486,8 @@ func (b *Bot) intakeMessage(m *jsonx.Object) {
 	}
 	channelID := str(m.Val("channel_id"))
 	isGuild := b.own.IsGuild(m)
-	if isGuild {
-		if len(b.oc.guilds) > 0 && !b.oc.guilds[str(m.Val("guild_id"))] {
+	if gid := str(m.Val("guild_id")); gid != "" {
+		if len(b.oc.guilds) > 0 && !b.oc.guilds[gid] {
 			return
 		}
 		if len(b.oc.channels) > 0 && !b.oc.channels[channelID] {
@@ -491,6 +495,20 @@ func (b *Bot) intakeMessage(m *jsonx.Object) {
 		}
 	}
 	refID := str(get(m, "message_reference", "message_id"))
+	if str(m.Val("guild_id")) == "" && b.dmChecked() {
+		ok, known := b.dmKnown(userID)
+		if !known {
+			go b.recoverGo("messageCreate", func() {
+				if b.dmAllowed(userID) {
+					b.intakeRest(m, author, channelID, isGuild, refID)
+				}
+			})
+			return
+		}
+		if !ok {
+			return
+		}
+	}
 	if hasAttachments(m) || refID != "" || b.starterPending(channelID) {
 		go b.recoverGo("messageCreate", func() { b.intakeRest(m, author, channelID, isGuild, refID) })
 		return
@@ -603,7 +621,7 @@ func (b *Bot) intakeRest(m, author *jsonx.Object, channelID string, isGuild bool
 			if isBot {
 				botTag = " [BOT]"
 			}
-			processed = "[From: " + sender + tag + " [id:" + userID + "] [msg:" + msgID + "]" + botTag + "] " + processed
+			processed = "[From: " + memplatform.SenderName(sender) + tag + " [id:" + userID + "] [msg:" + msgID + "]" + botTag + "] " + processed
 		} else {
 			processed = "[msg:" + msgID + "] " + processed
 		}
@@ -710,7 +728,7 @@ func (b *Bot) detect(channelID string) {
 		if get(a, "bot") == true {
 			botTag = " [BOT]"
 		}
-		lines[i] = "[From: " + p.senderName + tag + " [id:" + str(get(a, "id")) + "] [msg:" + str(p.msg.Val("id")) + "]" + botTag + "] " + p.text
+		lines[i] = "[From: " + memplatform.SenderName(p.senderName) + tag + " [id:" + str(get(a, "id")) + "] [msg:" + str(p.msg.Val("id")) + "]" + botTag + "] " + p.text
 	}
 	author, _ := jsonx.AsObject(last.msg.Val("author"))
 	avatar := ""
@@ -920,6 +938,9 @@ func (b *Bot) onInteraction(d *jsonx.Object) {
 		userID := str(get(d, "member", "user", "id"))
 		if userID == "" {
 			userID = str(get(d, "user", "id"))
+		}
+		if str(d.Val("guild_id")) == "" && !b.dmAllowed(userID) {
+			return
 		}
 		action := str(get(d, "data", "custom_id"))
 		if ct == float64(3) {

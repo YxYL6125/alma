@@ -33,13 +33,13 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/internal/dbrow"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/router"
 )
 
@@ -50,6 +50,17 @@ const Group = "mobile"
 type Status struct {
 	Ready       bool
 	PushCapable bool
+
+	// Blocked says why PushCapable is false when it isn't Remote Access
+	// being off: "relay", the relay has no push keys.
+	Blocked string
+}
+
+func (st Status) set(res *jsonx.Object) {
+	res.Set("pushCapable", st.PushCapable)
+	if st.Blocked != "" {
+		res.Set("pushBlocked", st.Blocked)
+	}
 }
 
 // Service serves the routes.
@@ -94,12 +105,12 @@ func (s *Service) now() string {
 }
 
 var (
-	apnsRe     = regexp.MustCompile(`^[0-9a-f]{64,200}$`)
-	fcmChars   = regexp.MustCompile(`^[A-Za-z0-9_:-]*$`)
-	deviceIDRe = regexp.MustCompile(`^[A-Za-z0-9-]{8,64}$`)
+	apnsRe     = lazyre.New(`^[0-9a-f]{64,200}$`)
+	fcmChars   = lazyre.New(`^[A-Za-z0-9_:-]*$`)
+	deviceIDRe = lazyre.New(`^[A-Za-z0-9-]{8,64}$`)
 	// loneSurrogate finds a \uD800-\uDFFF escape: JSON.parse keeps a lone
 	// surrogate that Go strings cannot hold.
-	loneSurrogate = regexp.MustCompile(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
+	loneSurrogate = lazyre.New(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
 )
 
 // fcmToken is isValidFcmToken: /^[A-Za-z0-9_:-]{100,4096}$/ (Go's regexp
@@ -229,7 +240,7 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request, _ []byte, _ bool)
 	}
 	res := jsonx.NewObject()
 	res.Set("devices", out)
-	res.Set("pushCapable", st.PushCapable)
+	st.set(res)
 	httpx.JSON(w, r, http.StatusOK, res)
 	return nil
 }
@@ -461,7 +472,7 @@ func (s *Service) register(w http.ResponseWriter, r *http.Request, body []byte, 
 	res := jsonx.NewObject()
 	res.Set("ok", true)
 	res.Set("environment", dev.environment)
-	res.Set("pushCapable", st.PushCapable)
+	st.set(res)
 	httpx.JSON(w, r, http.StatusOK, res)
 	return nil
 }

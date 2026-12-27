@@ -42,6 +42,22 @@ enum class AgentStatus(val raw: String) {
 }
 
 @Immutable
+/** A further login of Claude Code or Codex kept on the computer, besides the
+ *  one it was set up with (`/api/herdr/agents`; the server's
+ *  herdr/accounts.go). Added on the desktop, in Settings → General. */
+data class HerdrAccount(val id: String, val name: String, val agent: String) {
+    companion object {
+        fun from(j: JsonValue): HerdrAccount? {
+            val id = j["id"]?.string?.takeIf { it.isNotEmpty() } ?: return null
+            val name = j["name"]?.string?.takeIf { it.isNotEmpty() } ?: return null
+            return HerdrAccount(id, name, j["agent"]?.string ?: return null)
+        }
+
+        /** An agent's name with the login it is on: "Claude (Work)". */
+        fun named(agent: String, account: String?): String = if (account == null) agent else "$agent ($account)"
+    }
+}
+
 data class HerdrWorkspace(
     val id: String,
     val label: String,
@@ -306,6 +322,8 @@ data class HerdrPane(
      *  auto mode), or "bypass" (full access). Null for unsupported agents or an
      *  older host. */
     val permissionMode: String? = null,
+    /** The login it runs on (HerdrAccount), by name; null on the default one. */
+    val accountName: String? = null,
     /** Provider/plan usage limit detected on this pane. */
     val usageLimit: HerdrUsageLimit? = null,
     /** Server-side scheduled auto-resume or manual snooze on this pane. */
@@ -425,6 +443,7 @@ data class HerdrPane(
                 machineID = j["machine_id"]?.string,
                 parentPaneID = j["parent_pane_id"]?.string?.takeIf { it.isNotEmpty() },
                 permissionMode = j["permission_mode"]?.string?.takeIf { it == "ask" || it == "auto" || it == "bypass" },
+                accountName = j["account"]?.get("name")?.string?.takeIf { it.isNotEmpty() },
                 usageLimit = HerdrUsageLimit.from(j["usage_limit"]),
                 scheduledResume = HerdrScheduledResume.from(j["scheduled_resume"]),
                 scheduledSend = HerdrScheduledSend.from(j["scheduled_send"]),
@@ -873,6 +892,11 @@ data class HerdrChatItem(
     val summary: String? = null,
     /** When the agent wrote it, if the transcript says. */
     val time: java.time.Instant? = null,
+    /** `notice`: "input" for a slash command the person ran, "output" for
+     *  what it printed. */
+    val command: String? = null,
+    /** `recap`, when Alma made it: what the user first asked of the session. */
+    val ask: String? = null,
 ) {
     /** `Recap`: Claude Code's summary of where an idle session stands.
      *  `Teammate`: a message an agent-teams teammate sent to this (lead) session. */
@@ -916,6 +940,7 @@ data class HerdrChatItem(
                 from = j["from"]?.string,
                 summary = j["summary"]?.string,
                 time = j["time"]?.string?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() },
+                command = j["command"]?.string,
             )
         }
     }
@@ -934,14 +959,20 @@ data class HerdrChatTurn(val id: String, val text: String) {
     }
 }
 
-/** A message waiting in Claude Code's queue until the agent takes it. */
+/** A message waiting in the agent's queue until it takes it. */
 @Immutable
-data class HerdrQueuedMessage(val id: String, val text: String) {
+data class HerdrQueuedMessage(
+    val id: String,
+    val text: String,
+    /** The keys that have the agent take what waits at its next step, read off
+     *  its screen (agy's alt+m); Claude Code's are [AgentQueued.claudeKeys]. */
+    val sendKeys: List<String> = emptyList(),
+) {
     companion object {
         fun from(j: JsonValue): HerdrQueuedMessage? {
             val id = j["id"]?.string ?: return null
             val text = j["text"]?.string ?: return null
-            return HerdrQueuedMessage(id, text)
+            return HerdrQueuedMessage(id, text, j["send_keys"]?.array.orEmpty().mapNotNull { it.string })
         }
 
         fun list(j: JsonValue?): List<HerdrQueuedMessage> = (j?.array ?: emptyList()).mapNotNull { from(it) }
@@ -955,6 +986,8 @@ data class HerdrAgentSettings(
     /** A model ID ("claude-opus-5-5") or the name `/model` printed ("Opus 5.5"). */
     val model: String? = null,
     val effort: String? = null,
+    /** Who serves [model], where one model comes from several (OpenCode). */
+    val modelProvider: String? = null,
     /** Whether the computer reads them at all: one older than 0.4.383 doesn't. */
     val known: Boolean = false,
     /** What each alias runs where the user pointed it elsewhere (Claude Code
@@ -984,7 +1017,7 @@ data class HerdrAgentSettings(
             val configured = (config?.get("configured")?.array ?: emptyList()).mapNotNull { it.string?.trim()?.takeIf { s -> s.isNotEmpty() } }
             val text = { v: JsonValue? -> v?.string?.trim()?.takeIf { it.isNotEmpty() } }
             return HerdrAgentSettings(
-                j?.get("model")?.string, j?.get("effort")?.string, known = j != null, aliases = aliases, configured = configured,
+                j?.get("model")?.string, j?.get("effort")?.string, text(j?.get("modelProvider")), known = j != null, aliases = aliases, configured = configured,
                 defaultModel = config?.get("default")?.string,
                 start = text(config?.get("start")),
                 startEffort = text(config?.get("effort"))?.lowercase(),
@@ -1198,6 +1231,8 @@ enum class AgentKind(val raw: String) {
     OpenCode("opencode"),
     /** Cognition's Devin CLI: shown as its terminal, Alma reads no transcript of it. */
     Devin("devin"),
+    /** Nous Research's Hermes: shown as its terminal, Alma reads no transcript of it. */
+    Hermes("hermes"),
     /** Antigravity's CLI: its chat is read from the transcript of the
      *  conversation the computer finds by the lock agy holds. */
     Agy("agy"),
@@ -1216,6 +1251,7 @@ enum class AgentKind(val raw: String) {
             Amp -> "Amp"
             OpenCode -> "OpenCode"
             Devin -> "Devin"
+            Hermes -> "Hermes"
             Agy -> "Antigravity"
             Grok -> "Grok Build"
         }
@@ -1224,7 +1260,7 @@ enum class AgentKind(val raw: String) {
     val hasChat: Boolean
         get() = when (this) {
             Claude, Codex, Pi, Omp, Agy, OpenCode, Grok -> true
-            Amp, Devin -> false
+            Amp, Devin, Hermes -> false
         }
 
     /** The agent's short name in a sentence ("Starting Claude…", "Message Claude"). */
@@ -1237,6 +1273,7 @@ enum class AgentKind(val raw: String) {
             Amp -> "Amp"
             OpenCode -> "OpenCode"
             Devin -> "Devin"
+            Hermes -> "Hermes"
             Agy -> "Antigravity"
             Grok -> "Grok"
         }
@@ -1250,6 +1287,7 @@ enum class AgentKind(val raw: String) {
             Amp -> "AgentAmp"
             OpenCode -> "AgentOpenCode"
             Devin -> "AgentDevin"
+            Hermes -> "AgentHermes"
             Agy -> "AgentAgy"
             Grok -> "AgentGrok"
         }
@@ -1263,6 +1301,7 @@ enum class AgentKind(val raw: String) {
             Amp -> me.yetone.alma.R.drawable.agent_amp
             OpenCode -> me.yetone.alma.R.drawable.agent_opencode
             Devin -> me.yetone.alma.R.drawable.agent_devin
+            Hermes -> me.yetone.alma.R.drawable.agent_hermes
             Agy -> me.yetone.alma.R.drawable.agent_agy
             Grok -> me.yetone.alma.R.drawable.agent_grok
         }
@@ -1279,7 +1318,8 @@ enum class AgentKind(val raw: String) {
             OpenCode -> me.yetone.alma.R.drawable.agent_opencode_menu
             Devin -> me.yetone.alma.R.drawable.agent_devin_menu
             Agy -> me.yetone.alma.R.drawable.agent_agy_menu
-            // One ink, so it takes the menu's text colour (AgentMenuMark).
+            // One ink, so they take the menu's text colour (AgentMenuMark).
+            Hermes -> me.yetone.alma.R.drawable.agent_hermes
             Grok -> me.yetone.alma.R.drawable.agent_grok
         }
 
@@ -1327,4 +1367,4 @@ private val PASTE_PLACEHOLDER = Regex("""(?i)^(?:</?\\?pasted[_ -]?content\b[^>]
  *  `[Pasted text #1 +20 lines]`. It says nothing about the conversation, so
  *  it counts as no title at all. */
 fun isPastePlaceholder(title: String): Boolean = PASTE_PLACEHOLDER.matches(title.trim())
-private val GENERIC_TITLE = Regex("(?i)^(lead mode is (on|off) for this conversation.*|<?lead-report>.*|claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|/.*|[a-z]:\\\\.*|.*\\.exe( .*)?)$")
+private val GENERIC_TITLE = Regex("(?i)^(lead mode is (on|off) for this conversation.*|<?lead-report>.*|claude( code)?|codex|pi|omp|agy|antigravity|opencode|amp|devin|hermes|π( - .*)?|zsh|bash|fish|sh|pwsh|powershell|cmd|~.*|/.*|[a-z]:\\\\.*|.*\\.exe( .*)?)$")

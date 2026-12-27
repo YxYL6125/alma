@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/authbase"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // G21b: the Discord bot Go owns. With the bot in Go, Node makes no
@@ -100,7 +100,7 @@ type Owned struct {
 	seen      *seenSet
 }
 
-var reBotPrefix = regexp.MustCompile(`(?i)^(Bot|Bearer)\s*`)
+var reBotPrefix = lazyre.New(`(?i)^(Bot|Bearer)\s*`)
 
 // NewOwned makes the client for token (login has not happened).
 func (rt *Runtime) NewOwned(token string, hooks OwnHooks) *Owned {
@@ -1369,6 +1369,38 @@ func (o *Owned) FetchMessage(ctx context.Context, channelID, id string) (*jsonx.
 	c.add(map[string]any{"t": "message", "channelId": channelID, "data": json.RawMessage(raw)})
 	o.settle(c)
 	return m, nil
+}
+
+// GuildMember reports whether a user is in a server the bot is in (GET
+// /guilds/{id}/members/{user}); an error is an answer that did not come.
+func (o *Owned) GuildMember(ctx context.Context, guildID, userID string) (bool, error) {
+	if !reID.MatchString(guildID) || !reID.MatchString(userID) {
+		return false, nil
+	}
+	c := o.call(ctx, "bot")
+	if c == nil {
+		return false, errors.New("no token")
+	}
+	res, err := c.request(http.MethodGet, "/guilds/"+guildID+"/members/"+userID, "", wireBody{})
+	o.settle(c)
+	var ce *callErr
+	if errors.As(err, &ce) && (ce.status == http.StatusNotFound || ce.status == http.StatusForbidden) {
+		return false, nil
+	}
+	if err != nil {
+		return false, errors.New(errText(err))
+	}
+	return res.ok(), nil
+}
+
+// ChannelGuild is the server of a cached channel, "" for none.
+func (o *Owned) ChannelGuild(id string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ch := o.channels[id]; ch != nil {
+		return ch.guildID
+	}
+	return ""
 }
 
 // InteractionCallback is interaction.update(body) (body nil:

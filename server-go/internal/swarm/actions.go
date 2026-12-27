@@ -9,13 +9,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // str is typeof v === 'string' ? v : "".
@@ -38,8 +38,8 @@ func lowerName(v any) string { return strings.ToLower(jsonx.TrimJS(strOr(v))) }
 func trimHash(s string) string { return strings.TrimPrefix(s, "#") }
 
 var (
-	paneInErr = regexp.MustCompile(`--pane ([^` + jsS + `]+)`)
-	modelRE   = regexp.MustCompile(`^[A-Za-z0-9_./:@\[\]-]+$`)
+	paneInErr = lazyre.New(`--pane ([^` + jsS + `]+)`)
+	modelRE   = lazyre.New(`^[A-Za-z0-9_./:@\[\]-]+$`)
 	channelRE = NameRE
 )
 
@@ -328,14 +328,14 @@ func (s *Service) startMember(host Host, st *State, j startJob) (o startOutcome)
 		s.mu.Unlock()
 		o.error = m.Name + ": " + msg
 	}
-	workdir := ""
+	var workdir, branch string
 	if j.workspace != "inherit" {
-		w, err := s.workingCopy(st.ID, m.Name, j.cwd, j.workspace)
+		var err error
+		workdir, branch, err = s.workingCopy(st.ID, m.Name, j.cwd, j.workspace)
 		if err != nil {
 			failWith(err)
 			return o
 		}
-		workdir = w
 	}
 	s.mu.Lock()
 	where := ""
@@ -345,7 +345,7 @@ func (s *Service) startMember(host Host, st *State, j startJob) (o startOutcome)
 		if j.workspace == "share" {
 			kind = "git worktree"
 		}
-		where = fmt.Sprintf("\n\nYou work in your own %s of the repository, %s (branch swarm/%s). Commit your change there; @%s lands it.", kind, workdir, m.Name, j.adder)
+		where = fmt.Sprintf("\n\nYou work in your own %s of the repository, %s (branch %s). Commit your change there; @%s lands it.", kind, workdir, branch, j.adder)
 	}
 	intro = WorkerPrompt(st, m, j.briefSeq, j.own+where, j.adder)
 	body := jsonx.NewObject()
@@ -786,6 +786,7 @@ func (s *Service) Model(b *jsonx.Object) (*OK, error) {
 		return nil, fail(409, "busy", "@"+name+" is in the middle of a turn; try when it waits")
 	}
 	pane := t.PaneID
+	s.liveOf(st.ID).promptedAt[t.Name] = s.now()
 	s.mu.Unlock()
 	h, err := s.host()
 	if err != nil {
@@ -1243,6 +1244,13 @@ func (s *Service) Snapshot(q *jsonx.Object) *jsonx.Object {
 	}
 	states := s.states(st, panes)
 	posts := s.posts[st.ID]
+	asks := OpenAsks(st, posts, states)
+	// A chat at its usage limit, or cut off, has stopped; it asks nothing.
+	for i, e := range states {
+		if e.State == "blocked" && !panes[st.Members.Get(e.Name).PaneID].waitsForReply() {
+			states[i].State = "stopped"
+		}
+	}
 	last := 0
 	if len(posts) > 0 {
 		last = posts[len(posts)-1].Seq
@@ -1335,6 +1343,7 @@ func (s *Service) Snapshot(q *jsonx.Object) *jsonx.Object {
 	}
 	sw.Set("counts", s.counts(st, states))
 	sw.Set("stalls", st.Monitor.Alerts)
+	sw.Set("asks", asks)
 	tail := posts[max(0, len(posts)-snapshotPosts):]
 	withRefs := make([]any, len(tail))
 	for i, p := range tail {

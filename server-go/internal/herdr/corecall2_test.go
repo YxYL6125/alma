@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -283,6 +284,11 @@ func ccall2Run(home string, c any) any {
 		took := src.now() - from
 		settle()
 		h.mu.Lock()
+		// Go alone reads a pi's terminal far back before a message (pisend.go).
+		h.calls = slices.DeleteFunc(h.calls, func(c any) bool {
+			l := asList(c)
+			return len(l) == 5 && l[0] == "read" && l[3] == float64(piBackLines)
+		})
 		labels := append([]string{}, h.labels...)
 		sort.Strings(labels)
 		terms := []any{}
@@ -360,7 +366,11 @@ func TestCoreCall2MirrorsNode(t *testing.T) {
 		"const deadline = Date.now() + (Number(params.timeout_ms) || 30_000);",
 		"if (missing.length > missingBefore) throw new HerdrRpcError('agent_not_found', `${kind} isn't installed there: ${missing[missing.length - 1]}`);",
 		"if (conflicts.length > conflictsBefore) throw new HerdrRpcError('invalid_args', `${kind} rejected launch arguments (check your shell alias or wrapper): ${conflicts[conflicts.length - 1]}`);",
-		"if (now.status?.state || Date.now() - seenAt > 2_500) return { agent: { name: params.name ?? null, pane_id: coreId(pane) } };",
+		"if (now.status?.state || Date.now() - seenAt > 2_500) {",
+		"return { agent: { name: params.name ?? null, pane_id: coreId(pane) } };",
+		"if (lastScreen !== null) lastScreen = await this.closeGoalPrompt(address, lastScreen, size, timeoutMs);",
+		"const GOAL_ASK_MS = 5_000;",
+		"const GOAL_ASK_FAR_MS = 1_500;",
 		"throw new HerdrRpcError('timeout', `${kind} didn't start` + (last ? `: ${last.slice(0, 200)}` : ''));",
 		"if (!question && text.trim() && (still >= 3_000 || (still >= 500 && looksLikeShellPrompt(text)))) {",
 		"return isCoreId(p.target) || (typeof p.target === 'string' && started(p.target));",

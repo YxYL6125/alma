@@ -13,25 +13,26 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/yetone/alma/server-go/internal/acpsession"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // codexCatalog is CodexCatalog: the slugs with a fast tier, and the
 // thinking-depth values each slug takes.
 type codexCatalog struct {
 	fast   map[string]bool
+	ultra  map[string]bool // Ultrafast above Fast
 	effort map[string][]string
 }
 
 var (
-	codexTomlLineSplit = regexp.MustCompile(`\r?\n`)
-	codexTomlTableRe   = regexp.MustCompile(`^\[\s*(.+?)\s*\]\s*(?:#.*)?$`)
-	codexTomlKVRe      = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$`)
-	codexTomlEscRe     = regexp.MustCompile(`\\(.)`)
+	codexTomlLineSplit = lazyre.New(`\r?\n`)
+	codexTomlTableRe   = lazyre.New(`^\[\s*(.+?)\s*\]\s*(?:#.*)?$`)
+	codexTomlKVRe      = lazyre.New(`^([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$`)
+	codexTomlEscRe     = lazyre.New(`\\(.)`)
 )
 
 func expandCodexTilde(raw, home string) string {
@@ -131,7 +132,7 @@ func CodexCatalogPath(codexHome, home string) string {
 }
 // readCodexCatalog is readCodexCatalog: empty when there is no readable one.
 func readCodexCatalog(file string) codexCatalog {
-	out := codexCatalog{fast: map[string]bool{}, effort: map[string][]string{}}
+	out := codexCatalog{fast: map[string]bool{}, ultra: map[string]bool{}, effort: map[string][]string{}}
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return out
@@ -151,12 +152,13 @@ func readCodexCatalog(file string) codexCatalog {
 		if slug == "" {
 			continue
 		}
-		speed := false
+		speed, ultra := false, false
 		if arr, ok := o["additional_speed_tiers"].([]any); ok {
 			for _, t := range arr {
 				if t == "fast" {
 					speed = true
 				}
+				ultra = ultra || t == "ultrafast"
 			}
 		}
 		tiers := false
@@ -165,10 +167,16 @@ func readCodexCatalog(file string) codexCatalog {
 				if m, ok := t.(map[string]any); ok && m["id"] == "priority" {
 					tiers = true
 				}
+				if m, ok := t.(map[string]any); ok && m["id"] == "ultrafast" {
+					ultra = true
+				}
 			}
 		}
 		if speed || tiers {
 			out.fast[slug] = true
+			if ultra {
+				out.ultra[slug] = true
+			}
 		}
 		if arr, ok := o["supported_reasoning_levels"].([]any); ok {
 			var values []string
@@ -189,7 +197,7 @@ func readCodexCatalog(file string) codexCatalog {
 	return out
 }
 
-var codexAcpRe = regexp.MustCompile(`(?i)codex-acp`)
+var codexAcpRe = lazyre.New(`(?i)codex-acp`)
 
 // isCodexAcpCommand is isCodexAcpCommand: the built-in preset, or a
 // command or argument naming codex-acp.
@@ -238,6 +246,16 @@ func withCodexCatalog(models []any, cat codexCatalog) []any {
 		default:
 			continue // not an object: left as it is
 		}
+		// A model that ran before Alma knew Ultrafast has no word on it yet:
+		// the catalog's stands until its next session answers.
+		if cat.ultra[id] && jsonx.Truthy(caps.Val("acpFastMode")) && !caps.Has("acpUltrafast") {
+			changed = true
+			caps = caps.Clone()
+			caps.Set("acpUltrafast", true)
+			o = o.Clone()
+			o.Set("capabilities", caps)
+			next[i] = o
+		}
 		if jsonx.Truthy(caps.Val("acpEffortLevels")) {
 			// Re-derive reasoningLevels when an already-recorded raw list holds a newly supported level (e.g. persistent).
 			if len(cat.effort) > 0 {
@@ -266,6 +284,9 @@ func withCodexCatalog(models []any, cat codexCatalog) []any {
 		add := jsonx.NewObject()
 		if cat.fast[id] && !jsonx.Truthy(caps.Val("acpFastMode")) {
 			add.Set("acpFastMode", true)
+		}
+		if cat.ultra[id] && !caps.Has("acpUltrafast") {
+			add.Set("acpUltrafast", true)
 		}
 		if values, ok := cat.effort[id]; ok {
 			// acpEffortCapabilities

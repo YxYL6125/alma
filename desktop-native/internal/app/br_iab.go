@@ -48,12 +48,14 @@ import (
 	xdraw "golang.org/x/image/draw"
 
 	"github.com/yetone/alma/desktop-native/internal/api"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 )
 
 const (
 	brIabNavTimeout   = 20 * time.Second
 	brIabUITimeout    = 10 * time.Second
 	brIabPublishEvery = 750 * time.Millisecond
+	brIabCalmTicks    = 8    // of those, before the targets are read though nothing stirred
 	brIabMaxShotW     = 4096 // IAB_SCREENSHOT_MAX_WIDTH
 	brIabMaxShotH     = 12000
 	brIabMaxShotPx    = 16_000_000
@@ -147,6 +149,8 @@ func (a *App) brIabStart(client *api.Client) {
 func (a *App) brIabPublish(h *api.BrIabHost) {
 	tick := time.NewTicker(brIabPublishEvery)
 	defer tick.Stop()
+	var at uint64 // stirred, as the targets were last read
+	calm := brIabCalmTicks
 	for {
 		select {
 		case <-a.ctx.Done():
@@ -159,12 +163,21 @@ func (a *App) brIabPublish(h *api.BrIabHost) {
 		if !h.Live() {
 			continue
 		}
+		// Nothing stirred: the same targets, without waking the UI thread
+		// to read them.
+		if now := a.stirred(); now != at || calm >= brIabCalmTicks {
+			at, calm = now, 0
+		} else {
+			calm++
+			continue
+		}
 		var out []api.BrIabTarget
 		if !a.brIabPeek(func() {
 			for _, b := range a.brIabBound() {
 				out = append(out, api.BrIabTarget{WorkspaceID: b.key, URL: b.tab.url, Title: b.tab.title, Env: b.env})
 			}
 		}) {
+			calm = brIabCalmTicks // read them at the next tick
 			continue
 		}
 		h.SetTargets(a.ctx, out)
@@ -1033,7 +1046,7 @@ func brIabExport(b brIabTarget, format, out string) (int, any) {
 	return brIabOK(map[string]any{"path": dest, "format": format, "url": b.page.URL()})
 }
 
-var brIabGsuiteRe = regexp.MustCompile(`https://docs\.google\.com/(document|spreadsheets|presentation|drawings)/d/([^/]+)`)
+var brIabGsuiteRe = lazyre.New(`https://docs\.google\.com/(document|spreadsheets|presentation|drawings)/d/([^/]+)`)
 
 func (a *App) brIabExportGsuite(b brIabTarget, typ, out string) (int, any) {
 	cur := b.page.URL()

@@ -21,10 +21,10 @@ import (
 	"database/sql"
 	"errors"
 	"os"
-	"regexp"
 	"strings"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // TurnHistoryInput is what of the turn's options the messages read.
@@ -61,6 +61,10 @@ type TurnMessagesResult struct {
 	// them at the turn_prompt frame (turnRefsGoBody's input): before
 	// noticesForModel, which prepareTurn runs after the frame.
 	Prompt []*jsonx.Object
+	// RawPrompt is Prompt before ephemeralContext / QuickChat screen snippet
+	// injection, matching Node's turn.analysisMessages for pre-turn tool,
+	// memory, and skill analysis.
+	RawPrompt []*jsonx.Object
 }
 
 // ErrTurnMessagesNode wraps why a turn's messages stay Node's.
@@ -135,6 +139,9 @@ func TurnMessages(ctx context.Context, db *sql.DB, threadID string, in TurnHisto
 		}
 		msgs = projectBotPerspective(msgs, rowMeta, in.PerspectiveBotID, in.OwnerName, in.TagUserSpeaker)
 	}
+	// Snapshot before ephemeralContext / QuickChat injection so pre-turn
+	// tool/memory/skill analysis sees the user's actual message.
+	rawPrompt := append([]*jsonx.Object(nil), msgs...)
 	if in.Ephemeral != "" {
 		if in.PerspectiveBotID != "" {
 			// A bot's room turn: the room's context is the turn's own trailing
@@ -167,7 +174,7 @@ func TurnMessages(ctx context.Context, db *sql.DB, threadID string, in TurnHisto
 	if err != nil {
 		return nil, err
 	}
-	return &TurnMessagesResult{Messages: out, Thread: t, Prompt: msgs}, nil
+	return &TurnMessagesResult{Messages: out, Thread: t, Prompt: msgs, RawPrompt: rawPrompt}, nil
 }
 
 func isSettledOrRunningToolPart(part any) bool {
@@ -306,14 +313,14 @@ func uiMessage(m *effMsg) (*jsonx.Object, error) {
 var channelSources = map[string]bool{"telegram": true, "telegram-group": true, "discord": true, "feishu": true}
 
 var (
-	fromLine      = regexp.MustCompile(`\n\n\[From:` + jsSpaceClass)
-	channelBlocks = []*regexp.Regexp{
-		regexp.MustCompile(`(?s)⚠️ RECENT GROUP CHAT HISTORY.*?---END HISTORY---` + jsSpaceClass + `*`),
-		regexp.MustCompile(`(?s)RECENT CHAT HISTORY.*?---END HISTORY---` + jsSpaceClass + `*`),
-		regexp.MustCompile(`(?s)📋 GROUP-SPECIFIC RULES.*?---END RULES---` + jsSpaceClass + `*`),
-		regexp.MustCompile(`(?s)⚠️ RECENT GROUP INTERACTIONS.*?---END CROSS-GROUP CONTEXT---` + jsSpaceClass + `*`),
-		regexp.MustCompile(`(?s)\[SENDER PROFILE —.*?\[/SENDER PROFILE\]` + jsSpaceClass + `*`),
-		regexp.MustCompile(`(?s)PEOPLE PROFILES —.*?to look up profiles on demand\.` + jsSpaceClass + `*`),
+	fromLine      = lazyre.New(`\n\n\[From:` + jsSpaceClass)
+	channelBlocks = []*lazyre.Regexp{
+		lazyre.New(`(?s)⚠️ RECENT GROUP CHAT HISTORY.*?---END HISTORY---` + jsSpaceClass + `*`),
+		lazyre.New(`(?s)RECENT CHAT HISTORY.*?---END HISTORY---` + jsSpaceClass + `*`),
+		lazyre.New(`(?s)📋 GROUP-SPECIFIC RULES.*?---END RULES---` + jsSpaceClass + `*`),
+		lazyre.New(`(?s)⚠️ RECENT GROUP INTERACTIONS.*?---END CROSS-GROUP CONTEXT---` + jsSpaceClass + `*`),
+		lazyre.New(`(?s)\[SENDER PROFILE —.*?\[/SENDER PROFILE\]` + jsSpaceClass + `*`),
+		lazyre.New(`(?s)PEOPLE PROFILES —.*?to look up profiles on demand\.` + jsSpaceClass + `*`),
 	}
 )
 

@@ -60,16 +60,16 @@ func (e *enteredSends) note(threadID string, frame []byte, entered bool) {
 	}
 	var f struct {
 		Data struct {
-			Model      string          `json:"model"`
-			Effort     json.RawMessage `json:"reasoningEffort"`
-			Tools      json.RawMessage `json:"tools"`
-			EnabledMCP json.RawMessage `json:"enabledMCPServerIds"`
-			User       json.RawMessage `json:"userMessage"`
-			Source     json.RawMessage `json:"source"`
-			UserMeta   json.RawMessage `json:"userMessageMetadata"`
-			RetryOf    json.RawMessage `json:"retryOfMessageId"`
-			Replace    json.RawMessage `json:"replaceMessageId"`
-			Regenerate json.RawMessage `json:"regenerate"`
+			Model        string          `json:"model"`
+			Effort       json.RawMessage `json:"reasoningEffort"`
+			Tools        json.RawMessage `json:"tools"`
+			EnabledMCP   json.RawMessage `json:"enabledMCPServerIds"`
+			User         json.RawMessage `json:"userMessage"`
+			Source       json.RawMessage `json:"source"`
+			UserMeta     json.RawMessage `json:"userMessageMetadata"`
+			RetryOf      json.RawMessage `json:"retryOfMessageId"`
+			Replace      json.RawMessage `json:"replaceMessageId"`
+			Regenerate   json.RawMessage `json:"regenerate"`
 			Ephemeral    json.RawMessage `json:"ephemeralContext"`
 			FastMode     json.RawMessage `json:"fastMode"`
 			BotID        json.RawMessage `json:"botId"`
@@ -414,8 +414,12 @@ func (s *Server) turnToolsFrameInputs(ctx context.Context, db *sql.DB, threadID 
 	for _, m := range res.Prompt {
 		tf.Messages = append(tf.Messages, m)
 	}
-	for i := len(res.Prompt) - 1; i >= 0; i-- {
-		if m := res.Prompt[i]; m.Val("role") == "user" {
+	rawMsgs := res.RawPrompt
+	if len(rawMsgs) == 0 {
+		rawMsgs = res.Prompt
+	}
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		if m := rawMsgs[i]; m.Val("role") == "user" {
 			tf.RawUserText = uiMessageText(m)
 			break
 		}
@@ -477,8 +481,12 @@ func (s *Server) turnSkillsBody(ctx context.Context, db *sql.DB, threadID, prepa
 	if in.Allow, ok = turnprep.AllowList(list); !ok {
 		return turnprep.Body{Why: "a non-ASCII skill in the project boundary"}
 	}
-	for i := len(res.Prompt) - 1; i >= 0; i-- {
-		if m := res.Prompt[i]; m.Val("role") == "user" {
+	rawMsgs := res.RawPrompt
+	if len(rawMsgs) == 0 {
+		rawMsgs = res.Prompt
+	}
+	for i := len(rawMsgs) - 1; i >= 0; i-- {
+		if m := rawMsgs[i]; m.Val("role") == "user" {
 			in.RawUserText, in.Parts = uiMessageText(m), m.Val("parts")
 			break
 		}

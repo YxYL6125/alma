@@ -7,7 +7,6 @@ package app
 
 import (
 	"net/url"
-	"regexp"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/yetone/alma/desktop-native/internal/api"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -26,12 +26,12 @@ const (
 
 var (
 	// ABSOLUTE_PATH_RE without its lookbehinds, which w4SplitPaths checks.
-	w4DrivePathRe = regexp.MustCompile("^[A-Za-z]:[\\\\/][^\\\\/\\s<>\"'|?*`，。；！？）】」』、][^\\s<>\"'|?*`，。；！？）】」』、]*")
-	w4PosixPathRe = regexp.MustCompile("^/[^\\s<>\"'`，。；！？）】」』、]+")
-	w4TrailPunct  = regexp.MustCompile(`[.,;:!?)\]}，。；：！？）】」』、]+$`)
-	w4PathDirRe   = regexp.MustCompile(`[\\/][^\\/]+[\\/]`)
+	w4DrivePathRe = lazyre.New("^[A-Za-z]:[\\\\/][^\\\\/\\s<>\"'|?*`，。；！？）】」』、][^\\s<>\"'|?*`，。；！？）】」』、]*")
+	w4PosixPathRe = lazyre.New("^/[^\\s<>\"'`，。；！？）】」』、]+")
+	w4TrailPunct  = lazyre.New(`[.,;:!?)\]}，。；：！？）】」』、]+$`)
+	w4PathDirRe   = lazyre.New(`[\\/][^\\/]+[\\/]`)
 	// Spans the transform leaves alone: inline code and links.
-	w4MdSkipRe = regexp.MustCompile("`[^`\n]*`|\\[[^\\]\n]*\\]\\([^)\n]*\\)")
+	w4MdSkipRe = lazyre.New("`[^`\n]*`|\\[[^\\]\n]*\\]\\([^)\n]*\\)")
 	w4MdEscape = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "*", `\*`, "_", `\_`, "`", "\\`", "<", `\<`, "~", `\~`)
 )
 
@@ -133,13 +133,26 @@ func w4LinkRun(t string, skills map[string]bool) string {
 		return t
 	}
 	if len(skills) > 0 && strings.Contains(t, "<") {
-		t = cmpSkillToken.ReplaceAllStringFunc(t, func(tok string) string {
-			name := tok[1 : len(tok)-1]
+		var b strings.Builder
+		last, prev := 0, -1
+		for _, m := range cmpSkillToken.FindAllStringIndex(t, -1) {
+			name := t[m[0]+1 : m[1]-1]
 			if !skills[name] {
-				return tok
+				continue
 			}
-			return "[" + w4MdEscape.Replace(name) + "](" + w4SkillScheme + url.PathEscape(name) + ")"
-		})
+			touch := srcChipTouch(t, m[0], m[1]) // src_chipgap.go
+			if m[0] == prev {
+				touch = strings.TrimPrefix(touch, srcTouchLeft)
+			}
+			if touch != "" {
+				touch = "#" + touch
+			}
+			b.WriteString(t[last:m[0]])
+			b.WriteString("[" + w4MdEscape.Replace(name) + "](" + w4SkillScheme + url.PathEscape(name) + touch + ")")
+			last, prev = m[1], m[1]
+		}
+		b.WriteString(t[last:])
+		t = b.String()
 	}
 	rs := w4SplitPaths(t)
 	if len(rs) == 0 {
@@ -209,7 +222,8 @@ func (a *App) w4UserLinkOptions(p *theme.Palette, o *markdown.Options) {
 	prevObj := o.LinkObject
 	o.LinkObject = func(dest, text string, size float32) (markdown.InlineObject, bool) {
 		if strings.HasPrefix(dest, w4SkillScheme) {
-			return a.w4SkillBadge(text), true
+			_, touch, _ := strings.Cut(dest, "#")
+			return srcChipRoom(a.w4SkillBadge(text), touch), true
 		}
 		if prevObj != nil {
 			return prevObj(dest, text, size)

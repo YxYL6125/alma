@@ -312,13 +312,24 @@ func (a *App) hdcSend(ps *hdcPaneSt, d *hdcDraft, message string, onSent func(st
 			if herdr.AgentBlocked(err) {
 				d.askErr, d.askStatus = d.err, ps.sel.Pane.AgentStatus
 			}
-			if d.text == "" && len(d.atts) == 0 {
-				d.text, d.atts, d.caret = text, atts, utf8.RuneCountInString(text)
-			}
+			d.putBack(text, atts)
 			return
 		}
 		onSent(message)
 	})
+}
+
+// putBack puts a message that didn't go back in the box, ahead of what was
+// typed since: it was gone for good when there was any (Discord: 8ugMak1r).
+func (d *hdcDraft) putBack(text string, atts []*hdcAtt) {
+	switch {
+	case d.text == "":
+		d.text, d.caret = text, utf8.RuneCountInString(text)
+	case text != "":
+		d.text = text + "\n\n" + d.text
+		d.caret += utf8.RuneCountInString(text) + 2
+	}
+	d.atts = append(append([]*hdcAtt(nil), atts...), d.atts...)
 }
 
 // hdcPrompt sends message to the pane's agent: shown in the chat at once
@@ -344,10 +355,8 @@ func (a *App) hdcPromptBy(ps *hdcPaneSt, message string, interrupt bool, prompt 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		if interrupt {
-			// The Stop button's Esc, and a moment for the turn to end.
-			_ = b.SendKeys(ctx, pane, "esc")
-			if !hdcSleep(ctx, 300*time.Millisecond) {
-				err := ctx.Err()
+			// The Stop button's Esc, and the message once the turn has ended.
+			if err := b.StopForSend(ctx, pane); err != nil {
 				cancel()
 				a.update(func() {
 					if pending != "" {
@@ -447,6 +456,9 @@ func (a *App) hdcSubmit(ps *hdcPaneSt, d *hdcDraft, onSent func(string)) {
 		a.hdcOpenRewind(a.hdcSt(), ps, "")
 		return
 	}
+	if len(d.atts) == 0 && a.ux34AgentTurn(ps, d) {
+		return // `/side question`: a side chat about the session (ux34_side_agent.go)
+	}
 	if d.sending && strings.TrimSpace(d.text) != "" {
 		// Return again before the last send has gone: kept in the box.
 		a.showToast(i18n.T("herdr.dock.stillSending", "The last message is still being sent. Send this one when it's through."))
@@ -535,7 +547,7 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 	}
 	var matches []herdr.SlashCommand
 	if asked {
-		matches = herdr.MatchSlashCommands(herdr.MergeSlashCommands(builtins, d.own), query)
+		matches = herdr.MatchSlashCommands(herdr.MergeSlashCommands(a.ux34SlashCommands(sel, builtins), d.own), query)
 	}
 	// The "$" list: codex's skills, while a "$name" is typed at the end, as
 	// codex's own composer lists them (Discord: xsw); the "@" list: Claude
@@ -600,10 +612,23 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 		// Claude Code's own suggestion, then the replies the turn suggests
 		// (hdc_replies.go), as one row that wraps.
 		var sugs []string
-		if d.text == "" && len(d.atts) == 0 && len(d.cites) == 0 && d.quote == nil && !busy {
+		// None while a message is on its way: they answer the turn before
+		// it, and the box, empty the moment it goes, brought them back
+		// under it for as long as the send took.
+		if d.text == "" && len(d.atts) == 0 && len(d.cites) == 0 && d.quote == nil && !busy && !d.sending && len(st.Sending) == 0 {
 			sugs = herdr.ReplyChips(suggestion, ps.replies)
 		}
-		if kept := hdcKeepOn(c, col, sugs, func(s string) string { return s }, hdcLeaveD); len(kept) > 0 {
+		ghost := hdcGhost(d, sugs)
+		if ghost != "" {
+			sugs = sugs[1:] // the box shows it (X: @eiyuuzaki2333)
+		}
+		kept := hdcKeepOn(c, col, sugs, func(s string) string { return s }, hdcLeaveD)
+		// The row takes and gives back its room smoothly, the gap under it
+		// included: the chat above stands on it.
+		hdcRevealGap(c, "sugs-room", len(sugs) > 0, 6.5, func() {
+			if len(kept) == 0 {
+				return
+			}
 			fill := len(kept) == 1
 			ui.Row(c.Key("sugs")).FillWidth().Wrap().Gap(6.5).Children(func() {
 				for _, k := range kept {
@@ -620,7 +645,7 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 					}
 				}
 			})
-		}
+		})
 		d.clearAsk(ps.sel.Pane.AgentStatus)
 		if d.err != "" {
 			ui.Text(c.Key("err"), d.err).FontSize(12).TextColor(p.Destructive).Padding(0, 3.25).TextAlign(ui.Start).FillWidth()
@@ -633,7 +658,7 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 		card := ui.Column(c.Key("card")).FillWidth()
 		cardR := n1ConcentricRadius(c, card.Bounds(), 14) // concentric with the window's corner
 		card.Radius(cardR)
-		focused := card.FocusWithin()
+		focused := card.FocusWithin() || d.focus
 		bg := p.Background
 		if dark {
 			bg = p.Foreground.Alpha(.04)
@@ -700,10 +725,27 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 				})
 			})
 			ph := a.leadHerdrPlaceholder(i18n.T("herdr.composer.placeholder", "Message {{name}}", "name", pane.AgentName()), sel) // lead_ui.go
-			ta := ui.TextAreaBase(c.Key("ta"), &d.text).Lines(1, 9).MinHeight(44).FillWidth().
-				Placeholder(ph).Label(ph).
+			shown := ph
+			if ghost != "" {
+				shown = ghost + "   Tab ⇥" // as in Alma's composer (ux_sg_ghost.go)
+			}
+			// composer_expand.go: opened, Enter breaks the line
+			exp := cmpExpandHdc(ps.key)
+			expanded := a.cmpExpanded(exp)
+			submit := func() {
+				can := d.canSend()
+				a.hdcSubmit(ps, d, onSent)
+				if can && d.text == "" { // it went
+					a.cmpSetExpanded(exp, false)
+				}
+			}
+			var ta ui.Element
+			taBox := ui.Box(c.Key("ta-box")).FillWidth()
+			taBox.Children(func() { ta = ui.TextAreaBase(c.Key("ta"), &d.text) })
+			ta.Lines(1, 9).MinHeight(44).FillWidth().
+				Placeholder(shown).Label(ph).
 				PlaceholderColor(p.MutedForeground.Alpha(.6)).TextColor(p.Foreground).FontSize(textBody).LineHeight(1.5). // Alma's message size; Font Size zooms both
-				Padding(9.75, 13, 3.25, 13).Background(ui.Transparent).BorderWidth(0).
+				Padding(9.75, cmpExpandPad, 3.25, 13).Background(ui.Transparent).BorderWidth(0).
 				OnPaste(func(t string) bool { return a.hdcPaste(ps, d, t) }).
 				OnTextKey(func(k ui.TextKey) bool {
 					if k.Composing() {
@@ -738,18 +780,27 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 							return true
 						}
 					}
+					if ghost != "" && k.Key == ui.KeyTab && k.Mods == 0 && k.Text() == "" {
+						k.SetText(ghost)
+						d.text, d.caret = ghost, utf8.RuneCountInString(ghost)
+						return true
+					}
 					if k.Key == ui.KeyEscape && k.Mods == 0 && d.edit != "" && !d.sending { // hdc_resend.go: Esc leaves the edit
 						hdcCancelEdit(d)
 						k.SetText(d.text)
 						return true
 					}
-					if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 {
-						d.text = k.Text()
-						d.interrupt = a.hdcInterrupts(k.Mods&ui.Cmd != 0, pane.AgentStatus == "working")
-						a.hdcSubmit(ps, d, onSent)
+					if expanded && k.Key == ui.KeyEscape && k.Mods == 0 {
+						a.update(func() { a.cmpSetExpanded(exp, false) })
 						return true
 					}
-					if k.Key == ui.KeyEnter && k.Mods == ui.Shift {
+					if k.Key == ui.KeyEnter && k.Mods&ui.Shift == 0 && (!expanded || k.Mods&ui.Cmd != 0) {
+						d.text = k.Text()
+						d.interrupt = a.hdcInterrupts(!expanded && k.Mods&ui.Cmd != 0, pane.AgentStatus == "working")
+						submit()
+						return true
+					}
+					if k.Key == ui.KeyEnter && (k.Mods == ui.Shift || expanded && k.Mods == 0) {
 						st, en := k.Selection()
 						if s, at, ok := cmpMarkdownListEnter(k.Text(), st, en); ok { // composer_mdlist.go (X: @JonahFu)
 							k.SetText(s)
@@ -765,6 +816,12 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 				d.caret = -1
 			}
 			d.hdcMarks(c, ta, p, builtins, mSigil) // cmp_marks.go
+			if ta.Focused() && d.edit != "" {
+				a.cmp.hdcEdit = d // Esc leaves the edit (hdcEditEscape)
+			}
+			a.cmpExpandHeight(c, ta, exp, 44, false)
+			hdcSentShrink(taBox, ta, d, 44)
+			taBox.Children(func() { a.cmpExpandButton(c, p, taBox, card, ta, exp, 6.5) })
 			if d.focus {
 				ta.Focus()
 				d.focus = false
@@ -798,12 +855,13 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 				}
 				suppressAuto := a.hdcPermChip(c, p, ps, a.hdcRestartOf(sel), st.Settings)
 				hdcModeChip(c, p, st.Settings, suppressAuto) // other Claude sub-modes (plan, acceptEdits)
+				hdcAccountName(c, p, pane.Account)           // hds_accounts.go
 				ui.Box(c.Key("spacer")).Grow(1)
 				hdcContextMeter(c, p, st.Settings, onCompact)
 				a.hdcPromptOptAction(c, p, ps.key, d)
-				a.hdcSendButton(c, p, d, pane.AgentStatus == "working", func() {
+				a.hdcSendButton(c, p, d, pane.AgentStatus == "working", expanded, func() {
 					d.interrupt = a.hdcInterrupts(false, pane.AgentStatus == "working")
-					a.hdcSubmit(ps, d, onSent)
+					submit()
 				})
 			})
 		})
@@ -821,22 +879,45 @@ func (a *App) hdcComposer(c *ui.Context, p *theme.Palette, s *hdcState, ps *hdcP
 	}
 }
 
-// hdcInterrupts is whether a send stops the working agent first rather
-// than queue behind its turn: Settings → Chat → Follow-up (Steer) picks
-// it for Enter and the button, as in Alma's chats; ⌘Enter does the other.
+// hdcGhost is the suggestion the empty box offers as its placeholder, Tab
+// putting it in, as in Alma's own chats (ux_sg_ghost.go, X: @eiyuuzaki2333):
+// the first, the others being the chips over the box.
+func hdcGhost(d *hdcDraft, sugs []string) string {
+	if len(sugs) == 0 || d.text != "" || d.edit != "" {
+		return ""
+	}
+	return strings.Join(strings.Fields(sugs[0]), " ")
+}
+
+// hdcInterrupts is whether a send stops the working agent first. Enter and
+// the button hand the message to the agent, which takes it in as it works
+// (Claude Code and Codex read it at the next step); ⌘Enter stops the turn
+// and then sends. Settings → Chat → Advanced swaps the two. Follow-up
+// messages' Steer picked it before, though it means the other thing in
+// Alma's chats: there the reply goes on with the message, here every Enter
+// threw the turn away (yetone/alma#393).
 func (a *App) hdcInterrupts(cmdEnter, working bool) bool {
-	return working && cmdEnter != a.followUpSteerDefault()
+	return working && cmdEnter != a.hdcStopDefault()
+}
+
+// hdcStopDefault is whether Enter stops a working agent before it sends.
+func (a *App) hdcStopDefault() bool {
+	v, _ := a.settingAt("chat.agentFollowUpBehavior").(string)
+	return v == "stop"
 }
 
 // hdcSendButton: a 28px dark circle with the arrow, a spinner while it
 // sends; faint when there's nothing to send. While the agent works its
-// tooltip tells of ⌘Enter, which stops the turn before sending (with
-// Follow-up set to Steer, Enter and the button already do).
-func (a *App) hdcSendButton(c *ui.Context, p *theme.Palette, d *hdcDraft, working bool, submit func()) {
+// tooltip tells of ⌘Enter, which stops the turn before sending (unless
+// Enter and the button already do, hdcStopDefault).
+// An opened composer's names the chord that sends (composer_expand.go).
+func (a *App) hdcSendButton(c *ui.Context, p *theme.Palette, d *hdcDraft, working, expanded bool, submit func()) {
 	can := d.canSend()
 	b := ui.ButtonBase(c.Key("send")).Size(22.75, 22.75).Radius(9999).Justify(ui.Center).AlignItems(ui.Center).
 		Label(i18n.T("herdr.composer.send", "Send"))
-	if working && !a.followUpSteerDefault() {
+	if expanded {
+		b.Tooltip(i18n.T("herdr.composer.send", "Send") + " (" + kbLabel(cmpExpandSendKey("Enter")) + ")")
+	} else if working && !a.hdcStopDefault() {
 		b.Tooltip(i18n.T("herdr.composer.interruptHint", "{{keys}} stops the agent and sends", "keys", kbLabel("Cmd+Enter")))
 	}
 	// disabled:opacity-100: its own faint look, not Disabled's half
@@ -857,10 +938,13 @@ func (a *App) hdcSendButton(c *ui.Context, p *theme.Palette, d *hdcDraft, workin
 		b.Scale(sc, sc)
 	}
 	b.Children(func() {
-		if d.sending {
-			hdcSpin(c, 11.375, fg)
-		} else {
-			ui.Icon(c, hdciArrowUpBold).Size(11.375, 11.375).TextColor(fg)
+		// The arrow gives way to the spinner in place, and back.
+		v := b.AnimateWith(hdcSpinKey{}, boolf(d.sending), hdcLeaveD, hdcEaseOut)
+		if v < 1 {
+			ui.Icon(c.Key("arrow"), hdciArrowUpBold).Size(11.375, 11.375).TextColor(fg).Opacity(1-v).Scale(1-.1*v, 1-.1*v)
+		}
+		if v > 0 {
+			ui.Box(c.Key("spin")).Absolute().Left(5.6875).Top(5.6875).Opacity(v).Children(func() { hdcSpin(c, 11.375, fg) })
 		}
 	})
 	if b.Clicked() && can {
@@ -1070,12 +1154,18 @@ func (a *App) hdcSlashPicker(c *ui.Context, p *theme.Palette, d *hdcDraft, ancho
 	}
 }
 
+// hdcPaneBusy is whether the agent is on a turn or a question, when it
+// takes no command. One stopped at its usage limit does.
+func hdcPaneBusy(pane herdr.ChatPane) bool {
+	return pane.AgentStatus == "working" || (pane.AgentStatus == "blocked" && pane.BlockedKind != "usage_limit")
+}
+
 // hdcQuickCommands are the tool row's shortcuts to the agent's own /model
 // and /compact, when its "/" list has them and it isn't busy with a turn
 // or a question; nil for one it hasn't. They send the command as typing
 // it would (Discord: -。-).
 func (a *App) hdcQuickCommands(ps *hdcPaneSt, pane herdr.ChatPane, builtins []herdr.SlashCommand, onSent func(string)) (onModel, onCompact func()) {
-	if ps.sel == nil || ps.sel.Backend == nil || pane.AgentStatus == "working" || (pane.AgentStatus == "blocked" && pane.BlockedKind != "usage_limit") {
+	if ps.sel == nil || ps.sel.Backend == nil || hdcPaneBusy(pane) {
 		return nil, nil
 	}
 	send := func(cmd string) func() {
@@ -1104,4 +1194,36 @@ func (a *App) hdcQuickCommands(ps *hdcPaneSt, pane herdr.ChatPane, builtins []he
 		}
 	}
 	return onModel, onCompact
+}
+
+type hdcShrinkKey struct{}
+
+// hdcShrinkSt is the message field as last built.
+type hdcShrinkSt struct {
+	filled bool
+	from   float32
+}
+
+// hdcSentShrink closes the field over the lines of a message that went,
+// from the height it had, rather than at once: box holds ta, one line of it
+// is base tall. Lines taken out by hand go at once, as in any field.
+func hdcSentShrink(box, ta ui.Element, d *hdcDraft, base float32) {
+	st := ui.Local(box, hdcShrinkKey{}, func() hdcShrinkSt { return hdcShrinkSt{} })
+	was := st.filled
+	st.filled = d.text != ""
+	if was && !st.filled && d.sending {
+		if h := ta.LayoutBounds().H; h > base+1 {
+			st.from = h
+			box.Jump(hdcShrinkKey{}, 0)
+		}
+	}
+	if st.from == 0 {
+		return
+	}
+	v := box.AnimateWith(hdcShrinkKey{}, 1, 240*time.Millisecond, hdcEaseOut)
+	if v >= 1 || st.filled {
+		st.from = 0
+		return
+	}
+	box.MinHeight(base + (st.from-base)*(1-v))
 }

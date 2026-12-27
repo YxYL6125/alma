@@ -17,7 +17,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -28,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/macproc"
 	"github.com/yetone/alma/server-go/internal/jsurl"
 	"github.com/yetone/alma/server-go/internal/store"
@@ -40,14 +40,14 @@ const AgyCommand = `(^|/)(agy|antigravity|antigravity-cli)( |$)`
 const agyUUID = `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`
 
 var (
-	agyUUIDRe      = regexp.MustCompile(`^` + agyUUID + `$`)
-	agyPresenceRe  = regexp.MustCompile(`[\\/]presence[\\/]([^\\/]+)\.lock$`)
-	agyPsRe        = regexp.MustCompile(`^` + jsS + `*(\d+)` + jsS + `+(` + jsDot + `*)$`)
-	agyLogPidRe    = regexp.MustCompile(`Starting language server process with pid (\d+)`)
-	agyLogStreamRe = regexp.MustCompile(`\] [Ss][Tt][Rr][Ee][Aa][Mm][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] (` + agyUUID + `)\b`)
-	agyLogLabelRe  = regexp.MustCompile(`Propagating selected model override to backend: label="([^"\n]*)"`)
-	agyLogModeRe   = regexp.MustCompile(`\] SetCycleMode called: ?([^\r\n]*)`)
-	agyTimeRe      = regexp.MustCompile(`^(\d{4}-\d\d-\d\dT?` + jsS + `?\d\d:\d\d:\d\d)(\.\d+)?(` + jsDot + `*)$`)
+	agyUUIDRe      = lazyre.New(`^` + agyUUID + `$`)
+	agyPresenceRe  = lazyre.New(`[\\/]presence[\\/]([^\\/]+)\.lock$`)
+	agyPsRe        = lazyre.New(`^` + jsS + `*(\d+)` + jsS + `+(` + jsDot + `*)$`)
+	agyLogPidRe    = lazyre.New(`Starting language server process with pid (\d+)`)
+	agyLogStreamRe = lazyre.New(`\] [Ss][Tt][Rr][Ee][Aa][Mm][Ii][Nn][Gg] [Cc][Oo][Nn][Vv][Ee][Rr][Ss][Aa][Tt][Ii][Oo][Nn] (` + agyUUID + `)\b`)
+	agyLogLabelRe  = lazyre.New(`Propagating selected model override to backend: label="([^"\n]*)"`)
+	agyLogModeRe   = lazyre.New(`\] SetCycleMode called: ?([^\r\n]*)`)
+	agyTimeRe      = lazyre.New(`^(\d{4}-\d\d-\d\dT?` + jsS + `?\d\d:\d\d:\d\d)(\.\d+)?(` + jsDot + `*)$`)
 )
 
 // AgyPair is one entry of a JS Map, kept in insertion order.
@@ -112,12 +112,16 @@ func AgyDataDirs(home string, getenv func(string) string) []string {
 		gemini = filepath.Join(agyHome(home), ".gemini")
 	}
 	dirs := []string{getenv("ANTIGRAVITY_APP_DATA_DIR"), getenv("JETSKI_APP_DATA_DIR"), filepath.Join(gemini, "antigravity-cli")}
-	if ents, err := os.ReadDir(gemini); err == nil {
-		for _, e := range ents {
-			dir := filepath.Join(gemini, e.Name())
-			if e.IsDir() && (exists(filepath.Join(dir, "brain")) || exists(filepath.Join(dir, "presence"))) {
-				dirs = append(dirs, dir)
-			}
+	// Which entries are folders stands while gemini is unchanged: this is
+	// asked for every agy pane on every read.
+	folder := func(name string) bool {
+		fi, err := os.Lstat(filepath.Join(gemini, name))
+		return err == nil && fi.IsDir()
+	}
+	for _, name := range dirMatches(gemini, "folders", folder) {
+		dir := filepath.Join(gemini, name)
+		if exists(filepath.Join(dir, "brain")) || exists(filepath.Join(dir, "presence")) {
+			dirs = append(dirs, dir)
 		}
 	}
 	agySeen.mu.Lock()
@@ -589,6 +593,9 @@ type AgyScan struct {
 	Now    func() float64
 	Home   string
 	Getenv func(string) string
+	// Held is whether a process holds a lock on file (ok false: can't
+	// tell). nil: lsof is asked about every lock file.
+	Held func(file string) (held, ok bool)
 }
 
 func (s AgyScan) withDefaults() AgyScan {
@@ -597,6 +604,9 @@ func (s AgyScan) withDefaults() AgyScan {
 	}
 	if s.Run == nil {
 		s.Run = runAgyCommand
+		if s.Held == nil {
+			s.Held = lockHeld
+		}
 	}
 	if s.Proc == "" {
 		s.Proc = "/proc"
@@ -688,7 +698,7 @@ func AgyConversations(s AgyScan, processes func() []AgyPaneProcs) AgyLook {
 		agyLockScan.at = now
 		agyLockScan.mu.Unlock()
 		var found []string
-		if locks := agyPresenceLocks(AgyDataDirs(s.Home, s.Getenv)); len(locks) > 0 {
+		if locks := s.locksToAsk(agyPresenceLocks(AgyDataDirs(s.Home, s.Getenv)), pids); len(locks) > 0 {
 			for _, p := range ParseLsofPresence(s.Run("lsof", append([]string{"-Fpn", "--"}, locks...)...), nil) {
 				found = append(found, p.Key)
 			}
@@ -720,6 +730,38 @@ func AgyConversations(s AgyScan, processes func() []AgyPaneProcs) AgyLook {
 		}
 	}
 	return out
+}
+
+// locksToAsk is the presence locks lsof has to be asked about: the ones
+// somebody holds and none of pids (the agys known by name) has open. An agy
+// holds the lock of its conversation for as long as it runs, so the kernel
+// says in microseconds that nobody holds the rest; lsof went through every
+// file of every process on the Mac for the same answer, 0.2 s of CPU.
+func (s AgyScan) locksToAsk(locks, pids []string) []string {
+	if s.Held == nil || len(locks) == 0 {
+		return locks
+	}
+	known := map[string]bool{}
+	if len(pids) > 0 {
+		for _, line := range strings.Split(s.Run("lsof", "-a", "-p", strings.Join(pids, ","), "-d", "0-999", "-Fpn"), "\n") {
+			if m := agyPresenceRe.FindStringSubmatch(line); m != nil {
+				known[strings.ToLower(m[1])] = true
+			}
+		}
+	}
+	var ask []string
+	for _, file := range locks {
+		m := agyPresenceRe.FindStringSubmatch(file)
+		mine := m != nil && known[strings.ToLower(m[1])]
+		held, ok := s.Held(file)
+		if !ok || mine && !held {
+			return locks // it doesn't lock them after all, or nobody can tell
+		}
+		if held && !mine {
+			ask = append(ask, file)
+		}
+	}
+	return ask
 }
 
 // linuxPid is one pgrep pid on Linux: its pane from /proc/PID/environ, and
@@ -1023,27 +1065,78 @@ func AgyRecentConversations(roots []string) []AgyRecent {
 		if !exists(file) {
 			continue
 		}
-		out = agyRecentIn(file, out)
+		out = append(out, agyRecents.in(file)...)
 	}
 	return out
 }
 
-func agyRecentIn(file string, out []AgyRecent) []AgyRecent {
+// agyRecents keeps what each conversation_summaries.db said while it and
+// its write-ahead log are as they were: opening one costs a SQLite of its
+// own, its schema read and every row, and the panes are looked at every few
+// seconds.
+var agyRecents = agyRecentCache{m: map[string]agyRecentKept{}}
+
+type agyRecentCache struct {
+	mu sync.Mutex
+	m  map[string]agyRecentKept
+}
+
+type agyRecentKept struct {
+	db, wal dbStamp
+	list    []AgyRecent // shared, never written
+}
+
+// dbStamp is a file's time and size; the zero one, no file.
+type dbStamp struct{ mod, size int64 }
+
+func dbStampOf(file string) dbStamp {
+	fi, err := os.Stat(file)
+	if err != nil {
+		return dbStamp{}
+	}
+	return dbStamp{fi.ModTime().UnixNano(), fi.Size()}
+}
+
+func (c *agyRecentCache) in(file string) []AgyRecent {
+	now := time.Now()
+	db, wal := dbStampOf(file), dbStampOf(file+"-wal")
+	c.mu.Lock()
+	kept, ok := c.m[file]
+	c.mu.Unlock()
+	if ok && kept.db == db && kept.wal == wal {
+		return kept.list
+	}
+	list, ok := agyRecentIn(file)
+	// Written a moment ago, it may be written again within the same tick of
+	// the file system's clock: the next look reads it again.
+	settled := now.UnixNano()-max(db.mod, wal.mod) > int64(dirRacy)
+	c.mu.Lock()
+	if ok && settled {
+		c.m[file] = agyRecentKept{db, wal, list}
+	} else {
+		delete(c.m, file)
+	}
+	c.mu.Unlock()
+	return list
+}
+
+// agyRecentIn is what file says, and whether all of it was read.
+func agyRecentIn(file string) (out []AgyRecent, ok bool) {
 	db, err := store.OpenReadOnly(file)
 	if err != nil {
-		return out
+		return out, false
 	}
 	defer db.Close()
 	rows, err := db.QueryContext(context.Background(), "SELECT +conversation_id, +workspace_uris, +last_modified_time, typeof(conversation_id), typeof(workspace_uris), typeof(last_modified_time) FROM conversation_summaries WHERE step_count > 0")
 	if err != nil {
-		return out
+		return out, false
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, uris, at any
 		var idKind, urisKind, atKind string
 		if err := rows.Scan(&id, &uris, &at, &idKind, &urisKind, &atKind); err != nil {
-			return out
+			return out, false
 		}
 		if !agyUUIDRe.MatchString(agyColString(id)) {
 			continue
@@ -1065,11 +1158,11 @@ func agyRecentIn(file string, out []AgyRecent) []AgyRecent {
 		// A Buffer id has no toLowerCase, and a non-string time no trim:
 		// either throws, which ends this database.
 		if idKind != "text" || atKind != "text" {
-			return out
+			return out, true
 		}
 		out = append(out, AgyRecent{ID: strings.ToLower(agyColString(id)), Workspaces: workspaces, At: AgyTime(agyColString(at))})
 	}
-	return out
+	return out, rows.Err() == nil
 }
 
 // agyFileURLToPath is url.fileURLToPath of a "file:" string: (path, true),

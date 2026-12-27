@@ -14,7 +14,6 @@ import (
 	"os/exec"
 	stdpath "path"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -24,6 +23,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/herdrtranscript"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/workspaces"
 	"github.com/yetone/alma/server-go/internal/worktreedir"
 )
@@ -176,7 +176,7 @@ func parseSnap(v any) (*herdrSnap, bool) {
 	return s, true
 }
 
-var trailingSlashes = regexp.MustCompile(`/+$`)
+var trailingSlashes = lazyre.New(`/+$`)
 
 func trimSlash(p string) string {
 	if len(p) > 1 {
@@ -355,8 +355,8 @@ func hereDir(p string) string {
 }
 
 var (
-	tildeRe      = regexp.MustCompile(`^~(/|$)`)
-	gitdirLineRe = regexp.MustCompile(`(?m)^gitdir:[ \t]*(.+?)[ \t\r]*$`)
+	tildeRe      = lazyre.New(`^~(/|$)`)
+	gitdirLineRe = lazyre.New(`(?m)^gitdir:[ \t]*(.+?)[ \t\r]*$`)
 )
 
 func resolveFSPath(base, p string) string {
@@ -380,10 +380,14 @@ func canonicalDir(p string) string {
 // worktreeMainRoot walks upward from cwd looking for a linked git worktree's
 // .git file. When cwd is inside a linked worktree, isWorktree is true and
 // mainRoot is the main repository checkout path ("" if bare or unmapped).
-// Stops walking if it hits a .git directory.
+// Stops walking if it hits a .git directory. In a folder of worktrees
+// (worktree_folder.go) it is the folder they were made for.
 func worktreeMainRoot(cwd string) (mainRoot string, isWorktree bool) {
 	if cwd == "" {
 		return "", false
+	}
+	if main := folderMainUp(cwd); main != "" {
+		return main, true
 	}
 	d := trimSlash(cwd)
 	for i := 0; i < 64; i++ {
@@ -800,11 +804,11 @@ func taskLine(r *taskResult) string {
 }
 
 var (
-	notAvailableShell = regexp.MustCompile(`not an available shell`)
+	notAvailableShell = lazyre.New(`not an available shell`)
 	// notActiveAgent: an agent herdr never saw ready, or a herdr before
 	// 0.7.5, which has no agent.prompt ("invalid request: unknown variant
 	// `agent.prompt`"); either way the task is pasted in.
-	notActiveAgent = regexp.MustCompile(`not an active named agent|unknown variant`)
+	notActiveAgent = lazyre.New(`not an active named agent|unknown variant`)
 )
 
 const promptSettleMS = 60_000
@@ -815,7 +819,7 @@ var codexNoDaemon = sync.OnceValue(func() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "codex", "--help").Output()
-	return err == nil && regexp.MustCompile(`--no-daemon\b`).Match(out)
+	return err == nil && lazyre.New(`--no-daemon\b`).Match(out)
 })
 
 // readText is `r?.read?.text ?? ”` of a pane.read answer; typeErr is
@@ -876,7 +880,7 @@ func (h *hubSession) screenText(pane string) (string, error) {
 	return t, nil
 }
 
-var trustYesLabelRe = regexp.MustCompile(`^Yes\b`)
+var trustYesLabelRe = lazyre.New(`^Yes\b`)
 
 // trustYes is the number of a trust screen's Yes: 1, except where it comes
 // after No (Claude Code 2.1's "❯ No, exit / Yes, I trust this folder").
@@ -1034,7 +1038,7 @@ func withSkipPermissions(agent string, args []string) []string {
 		flags = []string{"--permission-mode", "dangerous"}
 	case "amp":
 		flags = []string{"--dangerously-allow-all"}
-	case "gemini":
+	case "gemini", "hermes":
 		flags = []string{"--yolo"}
 	default:
 		return args
@@ -1553,7 +1557,7 @@ func describeAttachment(a savedAttachment) string {
 	return a.mediaType + dims + ", " + formatSize(a.size)
 }
 
-var cjkRe = regexp.MustCompile(`[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}]`)
+var cjkRe = lazyre.New(`[\x{3040}-\x{30ff}\x{3400}-\x{9fff}\x{ac00}-\x{d7af}]`)
 
 // appendAttachmentPaths is the task with every attachment of the turn
 // named by its path, those the task gives already left out.
@@ -1678,7 +1682,7 @@ func homeWorkspace(s *herdrSnap, workspaceID, folder string) (*workspaceSummary,
 	return found, true
 }
 
-var plainArg = regexp.MustCompile(`^[\w./:=@-]+$`)
+var plainArg = lazyre.New(`^[\w./:=@-]+$`)
 
 // commandLine is the agent's command as startAgent types it: each argument
 // a shell word, quoted unless plain.
@@ -1704,8 +1708,9 @@ func AppendAttachmentPathsOf(task string, list any) (string, bool) {
 	return appendAttachmentPaths(task, as), true
 }
 
-// WorkspaceFolder is a herdr workspace and the folder its code is in ("" for none).
-type WorkspaceFolder struct{ ID, Label, Folder string }
+// WorkspaceFolder is a herdr workspace, the folder its code is in and its
+// repo's main folder, which a worktree's folder is not ("" for none).
+type WorkspaceFolder struct{ ID, Label, Folder, Repo string }
 
 // WorkspaceFolders is the snapshot's workspaces and their folders, as
 // project.ts workspaceFolders reads them: what is not the expected shape is
@@ -1749,7 +1754,7 @@ func WorkspaceFolders(snap any) []WorkspaceFolder {
 		if label == "" {
 			label = id
 		}
-		out = append(out, WorkspaceFolder{ID: id, Label: label, Folder: folderOf(ws, panes)})
+		out = append(out, WorkspaceFolder{ID: id, Label: label, Folder: folderOf(ws, panes), Repo: trimSlash(ws.repoRoot)})
 	}
 	return out
 }

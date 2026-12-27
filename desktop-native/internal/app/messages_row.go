@@ -326,6 +326,8 @@ func msgLongDate(t time.Time) string {
 	switch {
 	case strings.HasPrefix(l, "zh"), strings.HasPrefix(l, "ja"):
 		return fmt.Sprintf("%d年%d月%d日", t.Year(), int(t.Month()), t.Day())
+	case strings.HasPrefix(l, "ko"):
+		return sxFormatDay(t, true, false)
 	}
 	return t.Format("January 2, 2006")
 }
@@ -522,6 +524,7 @@ func (a *App) msgAssistant(c *ui.Context, p *theme.Palette, ts *threadState, m *
 			}
 		})
 		a.n3aReactionChips(c, p, m, false) // n3a_reactions.go: 9954ba5b
+		msgInterrupted(c, p, ts, m, streaming)
 		if !streaming {
 			a.msgFooter(c, p, ts, m, d, hovered)
 		}

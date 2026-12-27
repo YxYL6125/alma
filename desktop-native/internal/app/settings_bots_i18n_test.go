@@ -12,6 +12,10 @@ import (
 // translate its headings, labels, buttons, badges, and modes rather than
 // falling back to hardcoded English.
 func TestSettingsBotsI18nAllLocalesAndRender(t *testing.T) {
+	// Registered first, so it runs after the harness's own, which puts back
+	// the language this test was in when it was made.
+	prev := i18n.Tag()
+	t.Cleanup(func() { i18n.SetLanguage(prev) })
 	keys := []string{
 		"settings.bots.title",
 		"settings.bots.defaultModel",
@@ -209,8 +213,8 @@ func TestSettingsBotsI18nAllLocalesAndRender(t *testing.T) {
 		"settings.bots.platform.weixin":   true,
 		"settings.bots.dm":                true,
 	}
+	koreanKeepsEnglish := map[string]bool{"bots.room.roleLead": true, "bots.goal.title": true}
 
-	defer i18n.SetLanguage("en")
 	enVals := map[string]string{}
 	i18n.SetLanguage("en")
 	for _, k := range keys {
@@ -223,14 +227,14 @@ func TestSettingsBotsI18nAllLocalesAndRender(t *testing.T) {
 		}
 	}
 
-	for _, lang := range []string{"zh-CN", "ja", "ru-RU"} {
+	for _, lang := range []string{"zh-CN", "ja", "ru-RU", "ko-KR"} {
 		i18n.SetLanguage(lang)
 		for _, k := range keys {
 			got := i18n.T(k, "__MISSING__")
 			if got == "__MISSING__" || got == "" {
 				t.Errorf("%s: missing key %q", lang, k)
 			}
-			if !sameOK[k] && got == enVals[k] {
+			if !sameOK[k] && !(lang == "ko-KR" && koreanKeepsEnglish[k]) && got == enVals[k] {
 				t.Errorf("%s: key %q was not translated (still %q)", lang, k, got)
 			}
 		}

@@ -1,8 +1,8 @@
 // Package chanops holds the pieces a channel bot's brain (Discord, Feishu /
 // Lark) used to ask its bot in Node for, done in Go (server-go/PLAN.md G20):
 // the channel's workspace, a new thread and a thread's title or workspace,
-// the chat log line, the owner's selfie-shortcut test, the tool results'
-// file paths, and the commitment classifier. Each answers ErrNode where
+// the chat log line, the tool results' file paths, and the commitment
+// classifier. Each answers ErrNode where
 // Node would not do the same thing; the caller then makes the old bridge
 // call, before anything was written or sent.
 package chanops
@@ -13,7 +13,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -22,6 +21,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/embeddings"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/threadshttp"
 	"github.com/yetone/alma/server-go/internal/toolgen"
 	"github.com/yetone/alma/server-go/internal/toolmodel"
@@ -300,37 +300,8 @@ func ChatLogLine(dir, prefix, channelID, from, text string, isBot bool, botTag s
 const jsSpace = `\t\n\v\f\r \x{a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}\x{feff}`
 
 var (
-	msgTagRe  = regexp.MustCompile(`\[msg:[^\]]*\][` + jsSpace + `]*`)
-	fromTagRe = regexp.MustCompile(`\[From:[^\]]*\][` + jsSpace + `]*`)
-	// /nsfw.*自拍|nsfw.*selfie|自拍.*nsfw|selfie.*nsfw/i on ASCII-lowered
-	// text: JS's non-unicode /i folds no other letter onto these.
-	nsfwRe = regexp.MustCompile("nsfw[^\n\r  ]*自拍|nsfw[^\n\r  ]*selfie|自拍[^\n\r  ]*nsfw|selfie[^\n\r  ]*nsfw")
-)
-
-func asciiLower(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		if c >= 'A' && c <= 'Z' {
-			b[i] = c + 32
-		}
-	}
-	return string(b)
-}
-
-// SelfieAsk is whether inboundShortcut's NSFW selfie pattern matches a DM's
-// text (whoever sent it: the owner test is Node's, so a match goes to
-// Node). stripFrom is Discord's extra [From:…] strip.
-func SelfieAsk(text string, stripFrom bool) bool {
-	plain := msgTagRe.ReplaceAllString(text, "")
-	if stripFrom {
-		plain = fromTagRe.ReplaceAllString(plain, "")
-	}
-	return nsfwRe.MatchString(asciiLower(plain))
-}
-
-var (
-	toolFileRe  = regexp.MustCompile("([/~](?:[^" + jsSpace + "`\"'<>()\\[\\]{}])+\\.[0-9A-Za-z_]+)")
-	trailPunct  = regexp.MustCompile(`[.,;:!?)]+$`)
+	toolFileRe  = lazyre.New("([/~](?:[^" + jsSpace + "`\"'<>()\\[\\]{}])+\\.[0-9A-Za-z_]+)")
+	trailPunct  = lazyre.New(`[.,;:!?)]+$`)
 	lastAsstErr = errors.New("chanops: message row")
 )
 

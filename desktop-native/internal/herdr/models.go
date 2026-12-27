@@ -9,13 +9,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 )
 
 // ChatImage is HerdrImage: a backend path or URL of an image.
@@ -57,9 +58,11 @@ type ChatItem struct {
 	Text    string
 	From    string
 	Summary string
-	Images  []ChatImage
-	Tool    *ToolCall
-	Queued  bool
+	// Ask: of a recap Alma made, what the user first asked of the session.
+	Ask    string
+	Images []ChatImage
+	Tool   *ToolCall
+	Queued bool
 	// Command: "input" (a slash command the agent ran) or "output".
 	Command string
 	// OnTerminal: an echo the chat put in itself.
@@ -69,10 +72,27 @@ type ChatItem struct {
 	Time      time.Time
 }
 
-// QueuedMessage is HerdrQueuedMessage.
+// QueuedMessage is HerdrQueuedMessage. SendKeys are the keys that have the
+// agent take what waits at its next step, read off its screen (agy's alt+m);
+// Claude Code's are SendQueuedNowKeys.
 type QueuedMessage struct {
-	ID   string
-	Text string
+	ID       string
+	Text     string
+	SendKeys []string
+}
+
+// SendNowKeys are the keys that have the agent take the queued messages now,
+// nil when it has none.
+func SendNowKeys(agent string, queued []QueuedMessage) []string {
+	if agent == "claude" {
+		return SendQueuedNowKeys
+	}
+	for _, q := range queued {
+		if len(q.SendKeys) > 0 {
+			return q.SendKeys
+		}
+	}
+	return nil
 }
 
 // TodoItem is one task in a pane's current todo list.
@@ -90,7 +110,10 @@ type ChatPage struct {
 
 // AgentSettings is HerdrAgentSettings; "" / 0 is null.
 type AgentSettings struct {
-	Model          string
+	Model string
+	// ModelProvider is the provider Model is of, where the transcript says it
+	// apart from the name (OpenCode).
+	ModelProvider  string
 	Effort         string
 	Cwd            string
 	GitBranch      string
@@ -206,7 +229,14 @@ func ParseQueued(v any) []QueuedMessage {
 		id, _ := chatJstr(m["id"])
 		text, ok := chatJstr(m["text"])
 		if id != "" && ok {
-			out = append(out, QueuedMessage{ID: id, Text: text})
+			var keys []string
+			list, _ := m["send_keys"].([]any)
+			for _, k := range list {
+				if s, ok := k.(string); ok && s != "" {
+					keys = append(keys, s)
+				}
+			}
+			out = append(out, QueuedMessage{ID: id, Text: text, SendKeys: keys})
 		}
 	}
 	return out
@@ -337,7 +367,7 @@ func ParseAgentSettings(v any) *AgentSettings {
 		return nil
 	}
 	s := func(k string) string { x, _ := chatJstr(j[k]); return strings.TrimSpace(x) }
-	out := &AgentSettings{Model: s("model"), Effort: s("effort"), Cwd: s("cwd"), GitBranch: s("gitBranch"), PermissionMode: s("permissionMode")}
+	out := &AgentSettings{Model: s("model"), Effort: s("effort"), Cwd: s("cwd"), GitBranch: s("gitBranch"), PermissionMode: s("permissionMode"), ModelProvider: s("modelProvider")}
 	if n, ok := chatJnum(j["contextTokens"]); ok && n > 0 {
 		out.ContextTokens = int(n)
 	}
@@ -387,7 +417,7 @@ func ParseChatPage(v any) *ChatPage {
 	return p
 }
 
-var reClaudeModel = regexp.MustCompile(`(?i)^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$`)
+var reClaudeModel = lazyre.New(`(?i)^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(\[1m\])?$`)
 
 // ModelDisplayName: "claude-opus-5-5" reads "Opus 5.5".
 func ModelDisplayName(model string) string {
@@ -498,12 +528,12 @@ type NoticeEvent struct {
 }
 
 var (
-	reNotice        = regexp.MustCompile(`(?i)^\s*(background command|background task|command|subagent|agent|monitor|task|workflow)\s+"([^"\n]+)"\s+([^\n]+?)\s*$`)
-	reExitCode      = regexp.MustCompile(`(?i)exit code (-?\d+)`)
-	reNoticeFailed  = regexp.MustCompile(`(?i)\b(fail|error|crash)`)
-	reNoticeWaiting = regexp.MustCompile(`(?i)\bwaiting\b`)
-	reNoticeStopped = regexp.MustCompile(`(?i)\b(stopped|killed|cancel+ed|interrupted|timed out)\b`)
-	reNoticeDone    = regexp.MustCompile(`(?i)^(has )?(finished|completed|succeeded|done)\b`)
+	reNotice        = lazyre.New(`(?i)^\s*(background command|background task|command|subagent|agent|monitor|task|workflow)\s+"([^"\n]+)"\s+([^\n]+?)\s*$`)
+	reExitCode      = lazyre.New(`(?i)exit code (-?\d+)`)
+	reNoticeFailed  = lazyre.New(`(?i)\b(fail|error|crash)`)
+	reNoticeWaiting = lazyre.New(`(?i)\bwaiting\b`)
+	reNoticeStopped = lazyre.New(`(?i)\b(stopped|killed|cancel+ed|interrupted|timed out)\b`)
+	reNoticeDone    = lazyre.New(`(?i)^(has )?(finished|completed|succeeded|done)\b`)
 	noticeSubjects  = map[string]string{"background command": "command", "command": "command", "agent": "agent", "subagent": "agent", "monitor": "monitor", "task": "task", "background task": "task", "workflow": "task"}
 )
 
@@ -573,7 +603,7 @@ func SupersededNotices(items []ChatItem) map[string]bool {
 // reUploadImage is a picture the composer attached: the path it was
 // uploaded to, under herdr/uploads, bare or in quotes (a path with a space,
 // as the Mac's "Application Support" has).
-var reUploadImage = regexp.MustCompile(`(?i)"[^"\n]*[\\/]herdr[\\/]uploads[\\/][^"\n]*\.(?:png|jpe?g|gif|webp|heic)"|[^\s"]*[\\/]herdr[\\/]uploads[\\/][^\s"]*\.(?:png|jpe?g|gif|webp|heic)`)
+var reUploadImage = lazyre.New(`(?i)"[^"\n]*[\\/]herdr[\\/]uploads[\\/][^"\n]*\.(?:png|jpe?g|gif|webp|heic)"|[^\s"]*[\\/]herdr[\\/]uploads[\\/][^\s"]*\.(?:png|jpe?g|gif|webp|heic)`)
 
 // containsFoldASCII reports whether s contains the lowercase ASCII substring
 // sub, case-insensitively and without allocating.
@@ -781,7 +811,7 @@ func lowerASCIIRune(r rune) rune {
 
 // Herdr Core (without its own ansi read) repaints each run of cells as
 // "\x1b[0;<sgr>m", so dim comes as "\x1b[0;2m" there, not "\x1b[2m".
-var reSuggestion = regexp.MustCompile(`^(?:\x1b\[0m)?\x1b\[(?:0;)?2m([^\x1b]+)\x1b\[0m\s*$`)
+var reSuggestion = lazyre.New(`^(?:\x1b\[0m)?\x1b\[(?:0;)?2m([^\x1b]+)\x1b\[0m\s*$`)
 
 // ClaudeSuggestion is claudeSuggestion: the dim text on an empty prompt line.
 func ClaudeSuggestion(ansi string) string {
@@ -805,10 +835,10 @@ func ClaudeSuggestion(ansi string) string {
 }
 
 var (
-	reMdLink   = regexp.MustCompile(`\[([^\]\n]*)\]\([^)\n]*\)`)
-	reMdCode   = regexp.MustCompile("`([^`\n]*)`")
-	reMdStrong = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~`)
-	reMdEm     = regexp.MustCompile(`(^|[^\w*])\*([^\s*][^*\n]*?)\*`)
+	reMdLink   = lazyre.New(`\[([^\]\n]*)\]\([^)\n]*\)`)
+	reMdCode   = lazyre.New("`([^`\n]*)`")
+	reMdStrong = lazyre.New(`\*\*(.+?)\*\*|__(.+?)__|~~(.+?)~~`)
+	reMdEm     = lazyre.New(`(^|[^\w*])\*([^\s*][^*\n]*?)\*`)
 )
 
 // PlainInline is a reply chip's text, sent as typed: inline code, **bold**,
@@ -836,11 +866,11 @@ type StatusLine struct {
 }
 
 var (
-	reCounters       = regexp.MustCompile(`\s*\(([^()]*)\)?\s*$`)
-	reCounted        = regexp.MustCompile(`\d+s|interrupt|tokens|to cancel`)
-	reClosedCounters = regexp.MustCompile(`\([^()]*(?:\d+s|interrupt|tokens|to cancel)[^()]*\)`)
-	reWideGap        = regexp.MustCompile(`\s{3,}`)
-	reCounter        = regexp.MustCompile(`^\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?`)
+	reCounters       = lazyre.New(`\s*\(([^()]*)\)?\s*$`)
+	reCounted        = lazyre.New(`\d+s|interrupt|tokens|to cancel`)
+	reClosedCounters = lazyre.New(`\([^()]*(?:\d+s|interrupt|tokens|to cancel)[^()]*\)`)
+	reWideGap        = lazyre.New(`\s{3,}`)
+	reCounter        = lazyre.New(`^\s*(?:(\d+)h\s*)?(?:(\d+)m\s*)?(?:(\d+)s)?`)
 	spinners         = "·✢✳✶✻✽*•"
 	ompSpinners      = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◜◠◝◞◡◟"
 )
@@ -973,27 +1003,9 @@ func AgentStatusLineOf(screen string) *StatusLine {
 	return nil
 }
 
-// ChatRestartErrorMessage is restartErrorMessage.
+// ChatRestartErrorMessage uses the same wording as a restart from the sidebar.
 func ChatRestartErrorMessage(code, detail, name string) string {
-	switch code {
-	case "quit_timeout":
-		return name + " wouldn't quit, even when it was killed."
-	case "start_failed":
-		if detail != "" {
-			return name + " quit but didn't open again: " + detail
-		}
-		return name + " quit but didn't open again."
-	case "no_agent_session":
-		return name + " has no session to open again yet."
-	case "unsupported_agent":
-		return name + " can't be restarted from here."
-	case "pane_not_found":
-		return "This pane is no longer open."
-	}
-	if detail != "" {
-		return detail
-	}
-	return "The restart didn't work."
+	return RestartErrorMessage(code, detail, name)
 }
 
 // ChatFirstString is firstString: the first string under key anywhere in v.
@@ -1030,11 +1042,23 @@ type LocalCommandEcho struct {
 	Output string
 }
 
-// CommandCount is commandCount.
+// CommandCount is commandCount. A plugin's skill may be typed by its own name
+// alone, and Claude Code records it with its plugin's before it: "/hello" is
+// the "/demo:hello" of the transcript (X: @JingDi21).
 func CommandCount(items []ChatItem, queued []QueuedMessage, name string) int {
 	sent := func(text string) bool {
-		t := strings.ToLower(strings.TrimSpace(text))
-		return t == "/"+name || strings.HasPrefix(t, "/"+name+" ") || strings.HasPrefix(t, "/"+name+"\n")
+		words := strings.Fields(text)
+		if len(words) == 0 {
+			return false
+		}
+		word, slash := strings.CutPrefix(strings.ToLower(words[0]), "/")
+		if !slash {
+			return false
+		}
+		if word != name && !strings.Contains(name, ":") {
+			word = word[strings.LastIndexByte(word, ':')+1:]
+		}
+		return word == name
 	}
 	n := 0
 	for _, it := range items {

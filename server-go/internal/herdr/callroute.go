@@ -13,12 +13,13 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf16"
 
+	"github.com/yetone/alma/server-go/internal/gitprefs"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // RouteCore is what the router asks of Herdr Core (HerdrCoreSource):
@@ -45,6 +46,10 @@ type CallRouter struct {
 	RawSnapshot func() *jsonx.Object
 	Redecorate  func()
 
+	// Opencode lists and switches OpenCode's models (opencode_model.go;
+	// nil: its arguments and messages go as they came).
+	Opencode *OpencodeModels
+
 	Dirs      *WorkspaceDirs
 	Worktrees *WorktreeSettings
 	Repos     *GitRepoCache
@@ -59,6 +64,8 @@ type CallRouter struct {
 	// WorktreesDir is where this computer's worktrees go ("": the
 	// script's default), options.worktreesDir.
 	WorktreesDir func() string
+	// GitPrefs is the Git workflow settings, options.gitPrefs (nil: none).
+	GitPrefs func() gitprefs.Prefs
 }
 
 // NewCallRouter makes the router's state in dataDir, as the service's
@@ -146,6 +153,9 @@ func WorkspaceIDOf(result any) string {
 // or workspace, with what this service adds on the way.
 func (r *CallRouter) CallDirect(method string, params any, timeout time.Duration) (any, error) {
 	p, backend, hasBackend := splitBackend(params)
+	if machine, _ := strAt(p, MachineParam); machine != "" && method == "workspace.create" {
+		return r.createOnMachine(p, timeout)
+	}
 	// A chat in a worktree of its own: git makes it here, and the tab or
 	// workspace opens in it (worktree.go).
 	if (method == "tab.create" || method == "workspace.create") && p.Has("worktree") {
@@ -179,6 +189,28 @@ func (r *CallRouter) CallDirect(method string, params any, timeout time.Duration
 			r.redecorate()
 		}
 		return res, nil
+	}
+	if method == "agent.start" {
+		// Only Herdr Core's agents are started here, by Alma (startAgent).
+		if pane, _ := strAt(p, "pane_id"); paramStr(p, "account") != "" && !isCoreID(pane) {
+			return nil, &RPCError{Code: "invalid_params", Message: "accounts need Herdr Core"}
+		}
+		// OpenCode on a chosen model (opencode_model.go).
+		args, changed, err := r.opencodeStart(p)
+		if err != nil {
+			return nil, err
+		}
+		if changed {
+			p.Set("args", strs(args))
+			params = withBackend(p, backend, hasBackend)
+		}
+	}
+	if method == "agent.prompt" {
+		if done, err := r.opencodePrompt(p); err != nil {
+			return nil, err
+		} else if done {
+			return obj("typed", true), nil
+		}
 	}
 	if method == "agent.start" && r.Dirs.Any() {
 		paneID, ok1 := strAt(p, "pane_id")
@@ -219,6 +251,23 @@ func (r *CallRouter) CallDirect(method string, params any, timeout time.Duration
 	return r.toBackend(method, params, timeout)
 }
 
+// createOnMachine is workspace.create in a folder of another of Herdr Core's
+// machines. Only Herdr Core has them, and a worktree or more folders are
+// made and checked on this computer.
+func (r *CallRouter) createOnMachine(p *jsonx.Object, timeout time.Duration) (any, error) {
+	if r.Core == nil {
+		return nil, unavailable("Herdr Core is not running")
+	}
+	rest := p.Clone()
+	more, _ := rest.Val("extra_dirs").([]any)
+	if wt := rest.Val("worktree"); (wt != nil && wt != false) || len(more) > 0 {
+		return nil, &RPCError{Code: "invalid_params", Message: "a worktree or more folders can't be made on another computer"}
+	}
+	rest.Delete("worktree")
+	rest.Delete("extra_dirs")
+	return r.Core.Call("workspace.create", rest, timeout)
+}
+
 // toBackend is toBackend: Herdr Core for its own panes, tabs and
 // workspaces, for its agents, and for a new workspace whenever it runs (the
 // old herdr only when asked for, when Herdr Core is down, or when the
@@ -239,6 +288,14 @@ func (r *CallRouter) toBackend(method string, params any, timeout time.Duration)
 		}
 	}
 	p.Delete(CoreParentParam) // Herdr Core's alone
+	if method == "agent.prompt" {
+		if text, ok := p.Val("text").(string); ok {
+			p.Set("text", PlainPrompt(text))
+		}
+		if err := r.closeGoalPrompt(p, timeout); err != nil {
+			return nil, err
+		}
+	}
 	out, err := r.Old(method, p, timeout)
 	if err != nil || method != "agent.prompt" {
 		return out, err
@@ -248,6 +305,54 @@ func (r *CallRouter) toBackend(method string, params any, timeout time.Duration)
 		text = jsonx.ToString(v)
 	}
 	return r.promptWent(out, text, timeout)
+}
+
+// closeGoalPrompt is closeGoalPrompt: Codex's "Resume paused goal?" on an
+// old herdr's pane closed with Esc before a message goes in, as Herdr Core's
+// agent.prompt does (X: @Tomyu_2034). And a conversation another app had is
+// taken over first; an error while that app still has it (heldelsewhere.go).
+func (r *CallRouter) closeGoalPrompt(p *jsonx.Object, timeout time.Duration) error {
+	target, _ := strAt(p, "target")
+	codex := strings.HasPrefix(target, "codex-") // StartSession's name
+	if !codex {
+		for _, x := range r.currentPanes() {
+			if o := objOf(x); o != nil && o.Val("pane_id") == target {
+				codex = o.Val("agent") == "codex" || o.Val("display_agent") == "codex"
+				break
+			}
+		}
+	}
+	if !codex {
+		return nil
+	}
+	read := func() (string, bool) {
+		res, err := r.Old("agent.read", obj("target", target, "source", "visible", "format", "text"), timeout)
+		if err != nil {
+			return "", false
+		}
+		screen, ok := routeField(res, "read", "text").(string)
+		return screen, ok
+	}
+	press := func(key string) error {
+		_, err := r.Old("agent.send_keys", obj("target", target, "keys", []any{key}), timeout)
+		return err
+	}
+	sleep := r.Sleep
+	if sleep == nil {
+		sleep = func(ms int) { time.Sleep(time.Duration(ms) * time.Millisecond) }
+	}
+	screen, ok := read()
+	if !ok {
+		return nil
+	}
+	screen, err := takeOver(screen, func() error { return press("r") }, read, sleep)
+	if err != nil {
+		return err
+	}
+	if GoalPromptOpen(screen) && press("esc") == nil {
+		sleep(400)
+	}
+	return nil
 }
 
 // promptWent is promptWent: the old herdr presses Enter 300 ms after the
@@ -281,9 +386,14 @@ func (r *CallRouter) promptWent(result any, text string, timeout time.Duration) 
 	}
 	// Codex too: a long paste it folds into [Pasted Content N chars] can
 	// swallow that Enter, and the message sat in its box until Send was
-	// pressed in its terminal (Discord: arche).
+	// pressed in its terminal (Discord: arche). And pi and omp (Discord:
+	// 8ugMak1r).
 	known := func(a any) bool { return a == "claude" || a == "codex" }
-	if pane == "" || (!known(agent.Val("agent")) && !known(agent.Val("display_agent"))) {
+	var holds func(screen, text string) bool
+	if isPi(agent.Val("agent")) || isPi(agent.Val("display_agent")) {
+		holds = PiComposerHolds
+	}
+	if pane == "" || (holds == nil && !known(agent.Val("agent")) && !known(agent.Val("display_agent"))) {
 		return result, nil
 	}
 	sleep := r.Sleep
@@ -304,6 +414,7 @@ func (r *CallRouter) promptWent(result any, text string, timeout time.Duration) 
 			return err
 		},
 		Sleep: sleep,
+		Holds: holds,
 	}, text, SubmitSettleMS)
 	if err != nil {
 		return nil, err
@@ -501,7 +612,7 @@ func (r *CallRouter) workspaceOfPane(paneID string) string {
 	return ws
 }
 
-var winDriveRe = regexp.MustCompile(`^[A-Za-z]:`)
+var winDriveRe = lazyre.New(`^[A-Za-z]:`)
 
 // hostBasename is path.basename on this computer's path module.
 func hostBasename(p string) string {
@@ -576,9 +687,17 @@ func (r *CallRouter) withWorktree(method string, params *jsonx.Object, ask any, 
 			r.Notify(obj("type", "worktree_progress", "id", progress, "step", step, "detail", detail))
 		}
 	}
+	// A WSL workspace's folder comes back as hc says it, /home/u: git runs in
+	// that distro, not in Windows' own sh.
+	if w, ok := r.Core.(interface{ WslFolder(string) string }); ok && machine == "" {
+		cwd = w.WslFolder(cwd)
+	}
 	mo := MakeWorktreeOptions{Cwd: cwd, Base: base, Machine: machine, Exec: r.machineExec()}
 	if machine == "" && r.WorktreesDir != nil {
 		mo.WorktreesDir = r.WorktreesDir()
+	}
+	if r.GitPrefs != nil {
+		mo.Git = r.GitPrefs()
 	}
 	if progress != "" {
 		mo.OnStep = func(s WorktreeStep) { say(s.Step, s.Detail) }

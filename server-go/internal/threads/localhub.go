@@ -90,7 +90,7 @@ func (s *Service) onParked() {
 // localSnapshot is generatingSnapshotMessage() as a Node started now would
 // send it; s.localMu is held.
 func (s *Service) localSnapshot() []byte {
-	ids := s.shownIDs(s.ctl.Gen.Ordered())
+	ids := s.shownIDs(s.addLiveRooms(s.ctl.Gen.Ordered()))
 	data := jsonx.NewObject()
 	data.Set("ids", ids)
 	data.Set("compacting", s.shownIDs(s.liveCompactingLocked()))
@@ -200,6 +200,10 @@ func (s *Service) localBroadcast(typ string, data any) {
 	}
 	if s.hiddenThread(typ, str("threadId"), str("id")) {
 		return // hidden.go
+	}
+	if id := str("id"); s.unlisted(typ, id) {
+		s.sendUnlisted(typ, id)
+		return
 	}
 	s.Channel.Broadcast(msg, nil)
 }

@@ -14,19 +14,21 @@ import (
 	"os"
 	"os/exec"
 	"path"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
+
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 var (
-	longUNCRe   = regexp.MustCompile(`(?i)^\\\\\?\\UNC\\`)
-	longDriveRe = regexp.MustCompile(`^\\\\\?\\[A-Za-z]:`)
-	wslUNCRe    = regexp.MustCompile(`(?i)^[\\/]{2}(wsl\.localhost|wsl\$)[\\/]`)
+	longUNCRe   = lazyre.New(`(?i)^\\\\\?\\UNC\\`)
+	longDriveRe = lazyre.New(`^\\\\\?\\[A-Za-z]:`)
+	wslUNCRe    = lazyre.New(`(?i)^[\\/]{2}(wsl\.localhost|wsl\$)[\\/]`)
+	wslCutRe    = lazyre.New(`(?i)^[\\/](wsl\.localhost|wsl\$)[\\/]`)
 )
 
 // winLongPath drops Windows' extended-length prefix: a process's folder can
@@ -40,6 +42,17 @@ func winLongPath(p string) string {
 		return p[4:]
 	}
 	return p
+}
+
+// wholeWslShare gives a WSL share that lost one of its two leading
+// backslashes to a script's or JSON's escaping its own back: Windows takes
+// \wsl.localhost\Ubuntu\… as a folder of the current drive,
+// C:\wsl.localhost\… (alma-releases #1087: krin).
+func wholeWslShare(p string) string {
+	if !wslCutRe.MatchString(p) {
+		return p
+	}
+	return `\\` + strings.ReplaceAll(p[1:], "/", `\`)
 }
 
 // posixFolder is raw as a POSIX folder ("/home/u/proj"), "" when it is not
@@ -212,6 +225,37 @@ func wslHostFolder(posix string, distros []string, isDir func(string) bool) stri
 		}
 	}
 	return ""
+}
+
+// WslRoots is the top of each of this computer's WSL distros as Windows
+// names it (\\wsl.localhost\Ubuntu\), the default's first, for a folder
+// picker's list of drives; nil elsewhere, and while wsl.exe takes longer than
+// wait to say (the answer is kept for the next time). The distros are not
+// touched, so one that is stopped stays so until it is opened.
+func WslRoots(wait time.Duration) []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	ch := make(chan []string, 1)
+	go func() { ch <- listWslDistros() }()
+	select {
+	case names := <-ch:
+		return wslRoots(names)
+	case <-time.After(wait):
+		return nil
+	}
+}
+
+// wslRoots is WslRoots of the given distros: Docker Desktop's own hold
+// nobody's folders.
+func wslRoots(distros []string) []string {
+	var out []string
+	for _, d := range distros {
+		if !strings.HasPrefix(strings.ToLower(d), "docker-desktop") {
+			out = append(out, `\\wsl.localhost\`+d+`\`)
+		}
+	}
+	return out
 }
 
 // isWslUNC reports whether p is a folder inside a WSL distro.

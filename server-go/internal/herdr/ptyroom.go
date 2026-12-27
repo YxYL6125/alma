@@ -178,7 +178,7 @@ func (w *SleepSweep) FreePtys(need int, why string) int {
 		freed++
 	}
 	if freed > 0 {
-		c.logf("[herdr] %s: archived %d sleeping chats to free their terminals (Archive opens them again)", why, freed)
+		c.logf("[herdr] %s: archived %d sleeping chats to free their terminals (find them under Archive; opening one resumes it)", why, freed)
 		c.kick()
 	} else if len(picks) == 0 {
 		w.warnf("[herdr] %s: no sleeping chat can be archived to free a terminal", why)
@@ -192,10 +192,15 @@ func (w *SleepSweep) limitAsleep() {
 	if w.AsleepMax <= 0 {
 		return
 	}
+	open := map[string]bool{}
+	for _, v := range w.Calls.Router.currentPanes() {
+		id, _ := routeField(v, "pane_id").(string)
+		open[id] = true
+	}
 	n := 0
 	for _, e := range w.Calls.Asleep.List() {
 		id, _ := e.Val("pane_id").(string)
-		if jsonx.Truthy(e.Val("asleep")) && w.Calls.Router.remoteAddress(id) == "" {
+		if jsonx.Truthy(e.Val("asleep")) && open[id] && w.Calls.Router.remoteAddress(id) == "" {
 			n++
 		}
 	}

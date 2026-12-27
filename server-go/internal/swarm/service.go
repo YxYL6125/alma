@@ -22,12 +22,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // Error is SwarmError: a status, a code and the message.
@@ -73,6 +73,9 @@ type Host interface {
 // Options are SwarmServiceOptions.
 type Options struct {
 	Dir string
+	// Branch is a branch name made up here as the repository at dir takes
+	// it: with the branch prefix setting (nil: as it is).
+	Branch func(dir, name string) string
 	// Host is herdr, nil while it is not running here.
 	Host func() Host
 	// Changed is told each write (broadcast swarm_changed).
@@ -110,6 +113,13 @@ type liveState struct {
 	startedAt map[string]float64
 	// revivedAt: when a stopped member was last opened again.
 	revivedAt map[string]float64
+
+	// promptedAt: when the service last wrote to each member's chat.
+	promptedAt map[string]float64
+	// seen: the board's last post when each member was last seen stopped.
+	seen map[string]int
+	// asked: the members last seen waiting on a question in their chats.
+	asked map[string]bool
 }
 
 // Service is SwarmService.
@@ -298,7 +308,8 @@ func (s *Service) changed(id string) {
 func (s *Service) liveOf(id string) *liveState {
 	l := s.live[id]
 	if l == nil {
-		l = &liveState{working: map[string]float64{}, stoppedAt: map[string]float64{}, delivering: map[string]bool{}, startedAt: map[string]float64{}, revivedAt: map[string]float64{}}
+		l = &liveState{working: map[string]float64{}, stoppedAt: map[string]float64{}, delivering: map[string]bool{}, startedAt: map[string]float64{}, revivedAt: map[string]float64{},
+			promptedAt: map[string]float64{}, seen: map[string]int{}, asked: map[string]bool{}}
 		s.live[id] = l
 	}
 	return l
@@ -508,6 +519,9 @@ func (s *Service) sweepOne(st *State, panes map[string]*Pane) {
 			continue
 		}
 		state := stateOf(states, m.Name)
+		if s.noteAnswer(st, l, m, state, panes[m.PaneID]) {
+			dirty = true
+		}
 		if state == "working" || state == "blocked" {
 			l.working[m.Name] = now
 			delete(l.stoppedAt, m.Name)
@@ -584,7 +598,41 @@ func (s *Service) sweepOne(st *State, panes map[string]*Pane) {
 	}
 }
 
-var leadingMention = regexp.MustCompile(`^@[^` + jsS + `]+[` + jsS + `]*`)
+// ownTurnMS: a turn that starts this soon after the service wrote to a chat
+// is the service's, not the person's.
+const ownTurnMS = 30_000
+
+// noteAnswer notes that the person answered a member in its own chat: it
+// began a turn the service didn't ask for, or went on after a question.
+// What was on the board by then is answered; it reports a change.
+func (s *Service) noteAnswer(st *State, l *liveState, m *Member, state string, pane *Pane) bool {
+	last := st.NextSeq - 1
+	switch state {
+	case "blocked":
+		l.asked[m.Name] = pane != nil && pane.BlockedKind == "ask"
+		l.seen[m.Name] = last
+		return false
+	case "waiting", "stopped":
+		l.asked[m.Name] = false
+		l.seen[m.Name] = last
+		return false
+	case "working":
+	default:
+		return false
+	}
+	_, stopped := l.stoppedAt[m.Name]
+	at, prompted := l.promptedAt[m.Name]
+	own := l.delivering[m.Name] || (prompted && s.now()-at < ownTurnMS)
+	answered := l.asked[m.Name] || (stopped && !own)
+	l.asked[m.Name] = false
+	if !answered || l.seen[m.Name] <= m.Answered {
+		return false
+	}
+	m.Answered = l.seen[m.Name]
+	return true
+}
+
+var leadingMention = lazyre.New(`^@[^` + jsS + `]+[` + jsS + `]*`)
 
 // briefText is text.replace(/^@\S+\s*/, ""): a brief post without its
 // @name.
@@ -672,6 +720,7 @@ func (s *Service) revive(st *State, m *Member, todo []*Post, paneLeft bool) {
 		}
 		s.save(st)
 		delete(l.delivering, m.Name)
+		l.promptedAt[m.Name] = s.now()
 	}()
 }
 
@@ -713,6 +762,7 @@ func (s *Service) prompt(st *State, m *Member, text string, failed func()) {
 		return
 	}
 	l.delivering[m.Name] = true
+	l.promptedAt[m.Name] = s.now()
 	l.working[m.Name] = s.now()
 	delete(l.stoppedAt, m.Name)
 	body := jsonx.NewObject()
@@ -721,6 +771,9 @@ func (s *Service) prompt(st *State, m *Member, text string, failed func()) {
 	name := m.Name
 	go func() {
 		_, err := h.Start(body)
+		s.mu.Lock()
+		l.promptedAt[name] = s.now()
+		s.mu.Unlock()
 		if err != nil {
 			log.Printf("[swarm] deliver %s %s %v", st.ID, name, err)
 			if failed != nil {
@@ -905,35 +958,47 @@ func (s *Service) git(dir string, args ...string) (string, error) {
 
 // workingCopy is a worker's own copy of the repository: a git worktree
 // (share) or a local clone (branch), under the swarm's folder. Called
-// without the lock.
-func (s *Service) workingCopy(id, name, cwd, kind string) (string, error) {
+// without the lock. branch is the name to use in the worker's prompt.
+func (s *Service) workingCopy(id, name, cwd, kind string) (dir, branch string, err error) {
 	root, err := s.git(cwd, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return "", fail(400, "not_a_repo", cwd+" is not in a git repository, so it has no working copy to share; leave --workspace off")
+		return "", "", fail(400, "not_a_repo", cwd+" is not in a git repository, so it has no working copy to share; leave --workspace off")
 	}
 	rel, err := filepath.Rel(root, cwd)
 	if err != nil || rel == "." {
 		rel = ""
 	}
 	dest := filepath.Join(s.dirOf(id), "work", name)
+	short := "swarm/" + name
+	generated := short + "-" + id[3:min(9, len(id))]
+	promptName := func(actual string) string {
+		if actual == "" || actual == generated {
+			return short
+		}
+		return actual
+	}
 	if _, err := os.Stat(dest); err == nil {
-		return filepath.Join(dest, rel), nil
+		branch, _ = s.git(dest, "symbolic-ref", "--short", "HEAD")
+		return filepath.Join(dest, rel), promptName(branch), nil
 	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return "", err
+		return "", "", err
 	}
-	branch := "swarm/" + name + "-" + id[3:min(9, len(id))]
+	branch = generated
+	if s.o.Branch != nil {
+		branch = s.o.Branch(root, branch)
+	}
 	if kind == "share" {
 		if _, err := s.git(root, "worktree", "add", "-b", branch, dest, "HEAD"); err != nil {
-			return "", err
+			return "", "", err
 		}
 	} else {
 		if _, err := s.git(filepath.Dir(dest), "clone", "--local", "--no-hardlinks", root, dest); err != nil {
-			return "", err
+			return "", "", err
 		}
 		if _, err := s.git(dest, "checkout", "-b", branch); err != nil {
-			return "", err
+			return "", "", err
 		}
 	}
-	return filepath.Join(dest, rel), nil
+	return filepath.Join(dest, rel), promptName(branch), nil
 }

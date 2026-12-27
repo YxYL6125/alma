@@ -30,6 +30,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/yetone/alma/server-go/internal/gitprefs"
 	"github.com/yetone/alma/server-go/internal/herdr"
 	"github.com/yetone/alma/server-go/internal/herdrtranscript"
 	"github.com/yetone/alma/server-go/internal/jsonx"
@@ -99,6 +100,9 @@ func (s *Server) herdrGoRuntime(o herdr.RuntimeOptions) *herdr.Runtime {
 	if o.WorktreesDir == nil { // Settings → Projects → "Worktree folder"
 		o.WorktreesDir = func() string { return worktreedir.Override(worktreedir.Stored(context.Background(), s.DB())) }
 	}
+	if o.GitPrefs == nil {
+		o.GitPrefs = func() gitprefs.Prefs { return gitprefs.Stored(context.Background(), s.DB()) }
+	}
 	s.herdrToolModel(&o) // G140: turn titles and recaps
 	hub := herdr.RuntimeHubOptions{Host: func() any {
 		if s.Health == nil {
@@ -121,12 +125,14 @@ func (s *Server) herdrGoRuntime(o herdr.RuntimeOptions) *herdr.Runtime {
 	}
 	svc := s.herdrSvc
 	svc.Runtime = rt
+	rt.Router.Opencode = svc.OpencodeModels()
 	svc.RPC = rt.PhoneRPC()
 	svc.PaneCwd = rt.PaneCwd()
 	svc.Transcript = rt.TranscriptFor()
 	svc.MutesChanged = herdr.RuntimeMutes
 	svc.PinsChanged = rt.RuntimePins()
 	svc.GroupsChanged = rt.RuntimeGroups()
+	svc.LaterChanged = rt.RuntimeLater()
 	svc.Hub = rt.RuntimeHub(hub)
 	svc.Idle = nil // the runtime answers, offline or not
 	// G138: the sleep settings changed, so the sweep runs now.
@@ -243,6 +249,7 @@ func (s *Server) herdrSocketGo(w http.ResponseWriter, r *http.Request) bool {
 			Pins:             s.herdrSvc.PinnedTabs,
 			PinnedWorkspaces: s.herdrSvc.PinnedWorkspaces,
 			Groups:           s.herdrSvc.TabGroups,
+			Later:            s.herdrSvc.LaterTabs,
 		})
 		defer leave()
 	case "/ws/herdr/chat":
@@ -251,7 +258,7 @@ func (s *Server) herdrSocketGo(w http.ResponseWriter, r *http.Request) bool {
 		}
 	default:
 		msgs = make(chan string)
-		serve = func(ctx context.Context) { s.herdrSvc.ServeScreen(ctx, q.Get("pane"), sock, msgs) }
+		serve = func(ctx context.Context) { s.herdrSvc.ServeScreen(ctx, q.Get("pane"), q.Get("patch") == "1", sock, msgs) }
 	}
 	if serve != nil {
 		sock.wg.Add(1)

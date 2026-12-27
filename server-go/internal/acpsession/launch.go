@@ -11,10 +11,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/yetone/alma/server-go/internal/lazyre"
+	"github.com/yetone/alma/server-go/internal/winpath"
 )
 
 // Host is what launch resolution reads from the machine; tests fake it.
@@ -24,12 +26,16 @@ type Host struct {
 	Getenv        func(string) string
 	Environ       func() []string
 	ResourcesPath string
+
+	// FreshPath is the PATH as Windows has it now (winpath.Now); nil or ""
+	// leaves the one this process was started with.
+	FreshPath func() string
 }
 
 // DefaultHost is this process's host.
 func DefaultHost() Host {
 	home, _ := os.UserHomeDir()
-	return Host{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, Environ: os.Environ, ResourcesPath: os.Getenv("ALMA_RESOURCES_PATH")}
+	return Host{GOOS: runtime.GOOS, Home: home, Getenv: os.Getenv, Environ: os.Environ, ResourcesPath: os.Getenv("ALMA_RESOURCES_PATH"), FreshPath: winpath.Now}
 }
 
 func (h Host) win() bool { return h.GOOS == "windows" }
@@ -53,7 +59,7 @@ func fileExists(p string) bool {
 	return err == nil
 }
 
-var hasExtRE = regexp.MustCompile(`(?i)\.[a-z0-9]+$`)
+var hasExtRE = lazyre.New(`(?i)\.[a-z0-9]+$`)
 
 func splitNonEmpty(s, sep string) []string {
 	var out []string
@@ -78,7 +84,7 @@ func (h Host) pathExts(command string) []string {
 
 // commandCandidatesOnPath is commandCandidatesOnPath.
 func (h Host) commandCandidatesOnPath(command string) []string {
-	return h.commandCandidatesIn(command, h.getenv("PATH"))
+	return h.commandCandidatesIn(command, h.widened(h.getenv("PATH")))
 }
 
 func (h Host) commandCandidatesIn(command, pathValue string) []string {
@@ -107,6 +113,16 @@ func ClearAcpProbeCaches() {
 	commandOnPathMap = map[string]bool{}
 }
 
+// FindCommand is where command is on the PATH agents run under, "" when it
+// isn't there.
+func (h Host) FindCommand(command string) string {
+	_, p := h.AugmentedAcpPath()
+	if c := h.commandCandidatesIn(command, p); len(c) > 0 {
+		return c[0]
+	}
+	return ""
+}
+
 // isAbsPath is path.isAbsolute on the host's OS.
 func (h Host) isAbsPath(p string) bool {
 	if h.win() {
@@ -115,7 +131,7 @@ func (h Host) isAbsPath(p string) bool {
 	return strings.HasPrefix(p, "/")
 }
 
-var winAbsRE = regexp.MustCompile(`(?i)^[a-z]:[\\/]`)
+var winAbsRE = lazyre.New(`(?i)^[a-z]:[\\/]`)
 
 // ResolveAcpCommand is resolveAcpCommand, cached for the process's lifetime.
 func (h Host) ResolveAcpCommand(command string) string {
@@ -212,7 +228,7 @@ func IsLegacyCodexAcp(file string) bool {
 	return has(real) || has(string(readHead(real, 4096)))
 }
 
-var shimExtRE = regexp.MustCompile(`(?i)\.(cmd|exe|ps1)$`)
+var shimExtRE = lazyre.New(`(?i)\.(cmd|exe|ps1)$`)
 
 func lastPathSegment(p string) string {
 	i := strings.LastIndexAny(p, `\/`)
@@ -279,8 +295,8 @@ func isNativeExecutable(file string) bool {
 }
 
 var (
-	agyIDEMarkerRE = regexp.MustCompile(`ELECTRON_RUN_AS_NODE|\bcli\.js\b`)
-	agyExecRE      = regexp.MustCompile(`(?m)^\s*exec\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))`)
+	agyIDEMarkerRE = lazyre.New(`ELECTRON_RUN_AS_NODE|\bcli\.js\b`)
+	agyExecRE      = lazyre.New(`(?m)^\s*exec\s+(?:"([^"]+)"|'([^']+)'|([^\s"';&|]+))`)
 )
 
 // AgyWrapperTarget is agyWrapperTarget: the native CLI a `#!` script named
@@ -409,6 +425,15 @@ func (h Host) acpExtraPathDirs() []string {
 	}
 }
 
+// widened is cur, a PATH, with the folders added to Windows' PATH since Alma
+// started behind it.
+func (h Host) widened(cur string) string {
+	if !h.win() || h.FreshPath == nil {
+		return cur
+	}
+	return winpath.Widen(cur, h.FreshPath())
+}
+
 // pathEnvKey is the case-correct PATH key (Windows uses Path).
 func (h Host) pathEnvKey() string {
 	if !h.win() {
@@ -457,7 +482,7 @@ type ResolvedAcpLaunch struct {
 	Source   string `json:"source"`
 }
 
-var msysRE = regexp.MustCompile(`^/([a-zA-Z])/(.*)$`)
+var msysRE = lazyre.New(`^/([a-zA-Z])/(.*)$`)
 
 // Msys2PathToWindows is msys2PathToWindows (Windows only).
 func (h Host) Msys2PathToWindows(p string) string {
@@ -613,10 +638,11 @@ func (h Host) npxExecutable() string {
 }
 
 // AugmentedAcpPath is augmentedAcpPath: the inherited PATH with the extra
-// login-shell dirs that exist prepended.
+// login-shell dirs that exist prepended, and on Windows the folders added to
+// PATH since Alma started behind it.
 func (h Host) AugmentedAcpPath() (key, value string) {
 	key = h.pathEnvKey()
-	cur := h.getenv(key)
+	cur := h.widened(h.getenv(key))
 	parts := strings.Split(cur, h.delim())
 	var add []string
 	for _, d := range h.acpExtraPathDirs() {

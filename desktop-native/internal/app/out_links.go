@@ -7,17 +7,17 @@ package app
 
 import (
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
 
 	"github.com/yetone/alma/desktop-native/internal/fileicon"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
 // outMdLinkRe is a Markdown link's or picture's target.
-var outMdLinkRe = regexp.MustCompile(`\]\(\s*(?:<([^<>\n]+)>|([^()<>\s]+))(?:\s+"[^"]*")?\s*\)`)
+var outMdLinkRe = lazyre.New(`\]\(\s*(?:<([^<>\n]+)>|([^()<>\s]+))(?:\s+"[^"]*")?\s*\)`)
 
 // outReplyLinks is the files on this computer a reply links, in the order
 // they come; code blocks are left out, as in the reply's own file links
@@ -110,6 +110,7 @@ type outLinkMemo struct {
 
 type outLinkE struct {
 	n     int
+	finds uint64 // pathLateFinds when it was made
 	links []string
 }
 
@@ -118,11 +119,12 @@ func (o *outLinkMemo) links(key, text, cwd, home string) []string {
 		o.m, o.seen = map[string]outLinkE{}, map[string]bool{}
 	}
 	o.seen[key] = true
-	if e, ok := o.m[key]; ok && e.n == len(text) {
+	finds := pathLateFinds.Load()
+	if e, ok := o.m[key]; ok && e.n == len(text) && e.finds == finds {
 		return e.links
 	}
 	l := outReplyLinks(text, cwd, home)
-	o.m[key] = outLinkE{len(text), l}
+	o.m[key] = outLinkE{len(text), finds, l}
 	return l
 }
 

@@ -15,13 +15,13 @@ import (
 	"context"
 	"errors"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/yetone/alma/server-go/ai/jsjson"
 	"github.com/yetone/alma/server-go/internal/embeddings"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 	"github.com/yetone/alma/server-go/internal/toolapproval"
 	"github.com/yetone/alma/server-go/internal/toolmodel"
@@ -96,7 +96,7 @@ func bashLocalAnalysis(command, root string, extra []string) (bashAnalysis, bool
 }
 
 // bashLanguageNames is LANGUAGE_NAMES.
-var bashLanguageNames = map[string]string{"en": "English", "zh": "Chinese (Simplified)", "ja": "Japanese"}
+var bashLanguageNames = map[string]string{"en": "English", "zh": "Chinese (Simplified)", "ja": "Japanese", "ko": "Korean"}
 
 // bashAnalysisLanguageName is LANGUAGE_NAMES[getUserLanguage()] || 'English'
 // for the settings' general.language.
@@ -175,7 +175,7 @@ Risk levels:
 - medium: Significant changes, may affect files or system state
 - high: Destructive operations, system modifications, network access`
 
-var bashAnalysisJSONRe = regexp.MustCompile(`(?s)\{.*\}`)
+var bashAnalysisJSONRe = lazyre.New(`(?s)\{.*\}`)
 
 // bashParseAnalysis is analyzeBashCommand's parse of the tool model's reply.
 func bashParseAnalysis(text, command string) bashAnalysis {

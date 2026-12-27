@@ -19,6 +19,9 @@ enum BodyStats {
     static var agentsListLive = 0
     static var agentsListIdle = 0
     static var agentsListChanged = 0
+    /// Rows the chat list and herdr's list have made (postmortem/541).
+    static var threadRows = 0
+    static var agentRows = 0
 }
 
 struct ChatView: View {
@@ -123,6 +126,9 @@ struct ChatView: View {
     /// A bot room or a bot's own chat draws as a messenger (BotIMStream):
     /// plain bubbles, no work log. Every other chat keeps the agent look.
     private var botIM: BotIMKind? { personalChat ? nil : app.bots.imKind(for: model.threadId) }
+    /// The bot whose own chat this is: its face and name are the title.
+    private var dmBot: BotProfile? { personalChat ? nil : app.bots.dmBot(for: model.threadId) }
+    private var chatTitle: String { dmBot?.name ?? ChatThread.displayTitle(model.title) }
     /// Beside the back button on a phone: a dot and how many other chats
     /// finished a reply since they were last read (New Replies), so work
     /// done elsewhere shows from inside a chat (Discord: Been). Tapping it
@@ -161,11 +167,11 @@ struct ChatView: View {
         // The title alone in its glass capsule, running right to left when
         // it doesn't fit; the model and its effort live in the composer's
         // tools row, as on the desktop (Discord: Alex). Held, the chat's menu.
-        TitleCapsule(title: ChatThread.displayTitle(model.title),
+        TitleCapsule(title: chatTitle,
                      maxWidth: headerInPage ? inPageTitleRoom
                         : Self.titleRoom(paneWidth: paneWidth, trailing: trailingButtons)
                         - (titleOnLeading && otherUnseenReplies > 0 ? Self.repliesWidth * 2 : 0),
-                     marquee: true) {
+                     marquee: true, bot: dmBot) {
             EmptyView()
         }
         // Hold for the chat itself.
@@ -174,8 +180,11 @@ struct ChatView: View {
 
     /// The chat's own actions: held on the title, and in the composer's More.
     @ViewBuilder private func chatMenu(model showsModel: Bool) -> some View {
-        Button { rename.begin(model.threadId, title: model.title) } label: { Label("Rename", systemImage: "pencil") }
-            .disabled(!app.status.isOnline || model.thread == nil)
+        // A bot's chat goes by the bot's name, changed on the bot's page.
+        if dmBot == nil {
+            Button { rename.begin(model.threadId, title: model.title) } label: { Label("Rename", systemImage: "pencil") }
+                .disabled(!app.status.isOnline || model.thread == nil)
+        }
         if showsModel {
             Button { showModelPicker = true } label: { Label("Change Model", systemImage: "cpu") }
         }
@@ -219,16 +228,17 @@ struct ChatView: View {
     /// in step.
     private func composerMoreItems() -> [AttachMenuItem] {
         let online = app.status.isOnline
-        var items = [
-            AttachMenuItem(title: String(localized: "Rename"), image: "pencil", disabled: !online || model.thread == nil) {
+        var items: [AttachMenuItem] = []
+        if dmBot == nil {
+            items.append(AttachMenuItem(title: String(localized: "Rename"), image: "pencil", disabled: !online || model.thread == nil) {
                 rename.begin(model.threadId, title: model.title)
-            },
-            AttachMenuItem(title: String(localized: "Remove Duplicate Replies"), image: "sparkles.rectangle.stack",
-                           disabled: !online || model.thread == nil || model.isGenerating || model.dedupeNotice == .running) {
-                Haptics.impact(.light)
-                Task { await model.dedupeReplies() }
-            },
-        ]
+            })
+        }
+        items.append(AttachMenuItem(title: String(localized: "Remove Duplicate Replies"), image: "sparkles.rectangle.stack",
+                                    disabled: !online || model.thread == nil || model.isGenerating || model.dedupeNotice == .running) {
+            Haptics.impact(.light)
+            Task { await model.dedupeReplies() }
+        })
         if model.tail.count == 0 {
             let current = projectChoice.wrappedValue
             let choices = projectChoices.map { ws in
@@ -251,7 +261,7 @@ struct ChatView: View {
     }
 
     private var projectChoices: [Workspace] {
-        ThreadGrouping.ordered(app.projectWorkspaces, order: app.projectOrder, id: \.id, name: \.displayName)
+        app.orderedProjects
     }
     private var projectChoice: Binding<String?> {
         Binding(get: {
@@ -793,7 +803,7 @@ struct ChatView: View {
     }
 
     private var chatContent: some View {
-        chatScrollLayer
+        chatScrollLayer.cut()
         .overlay {
             if showsScreenPIP {
                 ScreenPIP(live: model.workspace.screen) {
@@ -835,9 +845,10 @@ struct ChatView: View {
         .onChange(of: agentInBrowser) { _, now in
             if now, !browserPIPArmed { withAnimation(Motion.snappy) { browserPIPArmed = true } }
         }
+        .cut()
         .leadLinks(lead, context: leadContext, allowsLeadMode: true, sheetShown: $leadShown)
         .leadHandOff(context: leadContext, isPresented: $handOffShown)
-        .sheet(isPresented: $scheduleShown) {
+        .apartSheet(isPresented: $scheduleShown, size: .half) {
             ScheduledSendSheet(current: model.thread?.scheduledSend, schedule: { text, at in
                 await app.setScheduledSend(model.threadId, text: text, at: at)
             }, cancel: {
@@ -845,6 +856,7 @@ struct ChatView: View {
             })
         }
         .legion(legion, context: personalChat ? nil : LegionContext.alma(model.threadId), sheetShown: $legionShown)
+        .cut()
         .bottomBand(page: Theme.Personal.page) {
             VStack(spacing: 8) {
                 // The squad this chat is in, over the composer; it says
@@ -880,11 +892,9 @@ struct ChatView: View {
                     )
                     .transition(.opacity)
                 }
-                // A background run of Alma's waiting on Allow / Deny (Discord: fan).
-                if personalChat {
-                    PersonalRunApprovals(mainId: model.threadId)
-                        .padding(.horizontal, Theme.Spacing.gutter)
-                }
+                // What this chat waits on, to Allow or Deny (Discord: fan).
+                ComposerApprovals(threadId: model.threadId, personal: personalChat)
+                    .padding(.horizontal, Theme.Spacing.gutter)
                 // Sunk (a negative gap), the composer rests on a shallower safe
                 // area (below) with nothing under it.
                 ComposerView(model: model, bottomGap: max(0, composerBottomGap), placeholder: isLead ? Lead.placeholder : nil,
@@ -894,20 +904,26 @@ struct ChatView: View {
             .animation(Lead.enter, value: lead.showsStrip)
             .animation(Lead.enter, value: legion.shows)
             .animation(Lead.enter, value: model.thread?.scheduledSend)
-            .animation(Lead.enter, value: personalChat ? app.personalRunApprovals(mainId: model.threadId).map(\.requestId) : [])
+            .animation(Lead.enter, value: app.composerApprovals(threadId: model.threadId, personal: personalChat).map(\.requestId))
             .readableColumn()
             // On the band, not the scroll view: there the band's fade
             // is drawn over it and dims its lower half.
             .overlay(alignment: .topTrailing) { toEndButton(inBand: true) }
             .overlay(alignment: .topLeading) { statusRow(inBand: true) }
         }
+        .cut()
         .overlay { ChristmasSnow(model: model) }
         // A send's words fly from the composer to their bubble, over both.
         .overlay {
-            SendFlightLayer(flight: model.flight, bubble: SendFlightBubble(inset: CGSize(width: 15, height: 10), radius: 20, fill: Theme.Personal.glassLight)) { words in
-                MentionWords(segments: [.text(words)])
-                    .font(.message)
-                    .foregroundStyle(Theme.Personal.ink)
+            SendFlightLayer(flight: model.flight, bubble: botIM.map(BotIMRow.flight) ?? SendFlightBubble(inset: CGSize(width: 15, height: 10), radius: 20, fill: Theme.Personal.glassLight)) { words in
+                if botIM != nil {
+                    // A bot chat's bubbles are its own (BotIMStream).
+                    BotIMRow.flying(words)
+                } else {
+                    MentionWords(segments: [.text(words)])
+                        .font(.message)
+                        .foregroundStyle(Theme.Personal.ink)
+                }
             }
             .ignoresSafeArea()
         }
@@ -934,7 +950,7 @@ struct ChatView: View {
     }
 
     private var chatBody: some View {
-        chatContent
+        chatContent.cut()
         .environment(lightbox)
         .onAppear { [model] in
             lightbox.gallery = {
@@ -954,8 +970,9 @@ struct ChatView: View {
                 .presentationBackground(.clear)
         }
         // Alma's own conversation shows her, not a title.
-        .navigationTitle(personalChat ? "" : ChatThread.displayTitle(model.title))
+        .navigationTitle(personalChat ? "" : chatTitle)
         .navigationBarTitleDisplayMode(.inline)
+        .cut()
         .toolbar {
             if !headerInPage {
                 // ChatGPT-style: the title is the model switch. Alma's own
@@ -990,7 +1007,7 @@ struct ChatView: View {
                             Haptics.selection()
                             showSubagents = true
                         } label: {
-                            Image(systemName: "person.2")
+                            Label("Subagents", systemImage: "person.2")
                         }
                         .accessibilityLabel("Subagents")
                     }
@@ -1001,19 +1018,24 @@ struct ChatView: View {
                             Haptics.selection()
                             showWorkspace = true
                         } label: {
-                            Image(systemName: "folder")
-                                .overlay(alignment: .topTrailing) {
-                                    // A quiet dot once this chat has written files.
-                                    if model.workspace.hasChanges {
-                                        Circle().fill(Theme.accent).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                            Label {
+                                Text("Workspace")
+                            } icon: {
+                                Image(systemName: "folder")
+                                    .overlay(alignment: .topTrailing) {
+                                        // A quiet dot once this chat has written files.
+                                        if model.workspace.hasChanges {
+                                            Circle().fill(Theme.accent).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                                        }
                                     }
-                                }
+                            }
                         }
                         .accessibilityLabel("Workspace")
                     }
                 }
             }
         }
+        .cut()
         .toolbar(headerInPage ? .hidden : .automatic, for: .navigationBar)
         // …and a hidden bar takes the edge swipe back with it: keep it.
         .background { if headerInPage { EdgeSwipeBack().frame(width: 0, height: 0) } }
@@ -1027,9 +1049,10 @@ struct ChatView: View {
                 }
             }
         }
-        .sheet(isPresented: $showModelPicker) { ModelPickerView(threadId: model.thread?.id, threadModel: model.thread?.model, threadEffort: model.thread?.reasoningEffort, threadFast: model.thread?.fastMode) }
+        .cut()
+        .apartSheet(isPresented: $showModelPicker, size: .half) { ModelPickerView(threadId: model.thread?.id, threadModel: model.thread?.model, threadEffort: model.thread?.reasoningEffort, threadSpeed: model.thread?.speed) }
         .renameThreadSheet($rename)
-        .sheet(isPresented: $showSubagents) { SubagentListSheet(threadId: model.threadId).environment(model) }
+        .apartSheet(isPresented: $showSubagents, size: .half) { SubagentListSheet(threadId: model.threadId).environment(model) }
         .pageSheet(isPresented: $showWorkspace, onDismiss: { workspaceTab = DevFlags.workspaceTab }) {
             WorkspaceSheet(ws: model.workspace, tab: $workspaceTab, onImageEdit: applyWorkspaceImageEdit)
         }
@@ -1037,6 +1060,7 @@ struct ChatView: View {
             model.workspace.bind(workspaceId: workspaceId)
             await model.workspace.loadChanges()
         }
+        .cut()
         .onChange(of: model.workspace.openRequest) { _, req in
             if req != nil, !showWorkspace { showWorkspace = true }
         }
@@ -1081,6 +1105,7 @@ struct ChatView: View {
             }
         }
         // A reply the Mac posts whole after the turn (or with none running).
+        .cut()
         .onChange(of: model.tail.lastId) { _, _ in
             if !model.isGenerating { readSpokenReply() }
         }

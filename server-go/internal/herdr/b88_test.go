@@ -312,7 +312,7 @@ func TestB88Task(t *testing.T) {
 	var prompted string
 	f.calls["agent.prompt"] = func(p *jsonx.Object) (any, *jsonx.Object) { prompted = js(p); return map[string]any{}, nil }
 	reg, _ := hubReg(f)
-	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/task", `{"agent":"gemini"}`, 400), `{"error":{"code":"bad_request","message":"agent is claude, codex, pi, omp, amp, opencode, devin, agy or grok"}}`)
+	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/task", `{"agent":"gemini"}`, 400), `{"error":{"code":"bad_request","message":"agent is claude, codex, pi, omp, amp, opencode, devin, hermes, agy or grok"}}`)
 	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/task", `{"pane":"p2","text":"go"}`, 200), `{"error":{"code":"busy","message":"p2 is in the middle of a turn, so it can't take a task now. To only show the user where it is, run `+"`alma herdr card --pane p2`"+` (its card, nothing sent); to hand work over, wait until it is free, pick a free chat or open a new one"}}`)
 	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/task", `{"pane":"p1","text":"  "}`, 200), `{"error":{"code":"bad_request","message":"the task is empty"}}`)
 	f.attach = jsonx.NewObject()
@@ -681,5 +681,29 @@ func TestTaskWslCodexNoDaemonAndCoreStartError(t *testing.T) {
 	}
 	if createdLabel != "my-proj" {
 		t.Fatalf("workspace.create label = %q, want my-proj", createdLabel)
+	}
+}
+
+// TestCodexOpensItsSessionOnce: `codex --no-daemon resume <id>` woke as
+// `codex --no-daemon resume resume <id>`, which finds no session and leaves
+// a bare shell (X: @Xiao_mig). Flags an earlier Alma saved that way open
+// the session too.
+func TestCodexOpensItsSessionOnce(t *testing.T) {
+	argv := []string{"codex", "--no-daemon"}
+	for round := range 3 {
+		argv = append([]string{"codex"}, resumeArgs("codex", keptFlags("codex", argv), "s1")...)
+		if got := strings.Join(argv, " "); got != "codex --no-daemon resume s1" {
+			t.Fatalf("start %d: %s", round+2, got)
+		}
+	}
+	for _, c := range []struct{ saved, want string }{
+		{"--no-daemon resume", "--no-daemon resume s1"},
+		{"--approve-for-me --add-dir /a resume", "--approve-for-me resume s1"},
+		{"--brand-new fork", "--brand-new resume s1"},
+		{"", "resume s1"},
+	} {
+		if got := strings.Join(resumeArgs("codex", strings.Fields(c.saved), "s1"), " "); got != c.want {
+			t.Errorf("saved %q: %s, want %s", c.saved, got, c.want)
+		}
 	}
 }

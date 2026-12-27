@@ -108,6 +108,21 @@ func TestLaunchRunsTheSteps(t *testing.T) {
 	}
 }
 
+// The account chosen for a chat goes with its agent's start.
+func TestLaunchOnAnAccount(t *testing.T) {
+	f := &launchFake{reply: func(method string, p *jsonx.Object, n int) (any, *RPCError) {
+		if method == "tab.create" {
+			return tabMade("p9"), nil
+		}
+		return jsonx.NewObject(), nil
+	}}
+	reg, _ := launchSetup(t, f)
+	routetest.Obj(t, reg, "POST", "/api/herdr/launch", `{"id":"L1","workspace_id":"w1","agent":"claude","account":" work ","prompt":"fix it"}`, 200)
+	if got := f.log(); !strings.Contains(got, `"kind":"claude","pane_id":"p9","account":"work"}`) {
+		t.Fatal(got)
+	}
+}
+
 // A phone that left before the run ended finds it still going, then its
 // end, under the same id; the run never waits on the phone.
 func TestLaunchOutlivesThePhone(t *testing.T) {
@@ -148,7 +163,7 @@ func TestLaunchFailures(t *testing.T) {
 		`{"state":"failed","error":{"code":"worktree_failed","message":"not a git repository"}}`)
 	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/launch", `{"workspace_id":"w1"}`, 400), `{"error":{"code":"bad_request","message":"expected {id, workspace_id, prompt}"}}`)
 	wantJSON(t, routetest.Obj(t, reg, "POST", "/api/herdr/launch", `{"id":"L4","workspace_id":"w1","agent":"gemini"}`, 400),
-		`{"error":{"code":"bad_request","message":"agent is claude, codex, pi, omp, amp, opencode, devin, agy or grok"}}`)
+		`{"error":{"code":"bad_request","message":"agent is claude, codex, pi, omp, amp, opencode, devin, hermes, agy or grok"}}`)
 }
 
 // An agent that never says it is ready gets the message pasted in; an

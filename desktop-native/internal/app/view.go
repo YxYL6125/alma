@@ -107,6 +107,7 @@ func (a *App) palette(c *ui.Context) *theme.Palette {
 
 // View builds the main window.
 func (a *App) View(c *ui.Context) {
+	a.looksBuilt(c) // idle_looks.go
 	// The portrait theme.AlmaIcon draws follows Settings → App Icon however
 	// the setting arrived: this window, another, or another device.
 	if k, _ := a.settingAt("general.appIcon").(string); k != "" && k != theme.AppIconKey() {
@@ -253,14 +254,17 @@ func (a *App) shortcuts(c *ui.Context) {
 		case a.menu != nil:
 			a.menu = nil
 		case a.selectMode:
-			a.selectMode, a.selected = false, map[string]bool{}
+			a.sbLeaveSelect()
 		case a.c1ArtPptEscape(c): // pptx design mode (c1_art_ppt.go)
+		case a.cmpExpandEscape(): // the focused composer's opened box (composer_expand.go)
+		case a.hdcEditEscape(): // the focused herdr composer's edit (hdc_resend.go)
 		case a.bpFocusActive(): // bp_focus.go
 			a.bpFocusEsc()
 		case a.n3aReplyEscape(): // the focused composer's reply (n3a_reply.go)
 		case a.ux1EscStop(): // last: Esc stops the open thread's turn (ux1_stop.go)
 		}
 	}
+	a.cmp.expand.focus, a.cmp.hdcEdit = "", nil // the composer built next says so again
 }
 
 // ghostIcon is Button variant="ghost" size="icon-*": a fixed square (or

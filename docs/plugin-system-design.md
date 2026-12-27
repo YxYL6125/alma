@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document outlines the design for Alma's plugin system. As a GUI application, Alma's plugin system is designed to be more powerful and user-friendly than TUI-based alternatives like OpenCode, with support for:
+This document outlines the design for Alma's plugin system. Because Alma is a GUI application, its plugin system is designed to be more powerful and user-friendly than TUI-based alternatives like OpenCode, with support for:
 
 - **UI Extensions**: React components, settings panels, sidebar items, toolbar buttons
 - **Tool Extensions**: Custom AI tools with visual feedback
@@ -14,7 +14,7 @@ This document outlines the design for Alma's plugin system. As a GUI application
 
 1. **Type Safety**: Full TypeScript support with type inference
 2. **Hot Reload**: Plugins can be enabled/disabled without restart
-3. **Sandboxing**: Plugins run in isolated contexts with permission controls
+3. **Trust**: Plugins are not sandboxed. They run inside Alma's server process with the user's own access, so install only plugins you trust (see §6)
 4. **User-Friendly**: Visual management UI, no command-line required
 5. **Progressive Enhancement**: Core features work without plugins
 
@@ -175,7 +175,7 @@ interface PluginManifest {
     "tools": [{
       "id": "runCode",
       "name": "Run Code",
-      "description": "Execute code in a sandboxed environment"
+      "description": "Run a code snippet"
     }],
     "components": {
       "toolbar": [{
@@ -736,33 +736,18 @@ type PluginPermission =
   | 'settings:write'            // Modify settings
   | 'providers:manage'          // Manage AI providers
   | 'tools:register'            // Register custom tools
+  | 'channels:register'         // Carry an outside network's chats to the user's bots
   | 'ui:webview'                // Create webview panels
 ```
 
-### 6.2 Permission UI Flow
+### 6.2 How Permissions Work Today
 
-```
-┌─────────────────────────────────────────────┐
-│  Plugin "Code Runner" requests permissions  │
-├─────────────────────────────────────────────┤
-│                                             │
-│  This plugin requires:                      │
-│                                             │
-│  ⚠️  Execute shell commands                 │
-│      Run code in terminal                   │
-│                                             │
-│  📁 Read files                              │
-│      Access workspace files                 │
-│                                             │
-│  🌐 Network (localhost only)                │
-│      Preview server                         │
-│                                             │
-│  ┌─────────┐  ┌─────────┐  ┌─────────┐     │
-│  │  Deny   │  │ Allow   │  │ Always  │     │
-│  │         │  │ Once    │  │ Allow   │     │
-│  └─────────┘  └─────────┘  └─────────┘     │
-└─────────────────────────────────────────────┘
-```
+- The permissions in a plugin's manifest are granted when it is installed. Alma does not ask first.
+- A permission the manifest doesn't list is refused.
+- `PUT /api/plugins/:id/permissions` grants or denies one, and a denied permission stays denied.
+- They gate the plugin API (`context.*`) only. A plugin is ordinary code in Alma's server process: it can reach Node's own `fs`, `child_process` and network without going through that API.
+
+Permissions therefore tell the user what a plugin means to use. They are not a security boundary.
 
 ---
 
@@ -1024,7 +1009,7 @@ GET    /api/marketplace/categories     // Plugin categories
 | **Plugin Discovery** | Manual | Built-in Marketplace |
 | **Hot Reload** | Restart required | Live reload |
 | **Settings UI** | Config files | Visual configuration panels |
-| **Permission UI** | CLI prompts | Rich dialog with explanations |
+| **Permission UI** | CLI prompts | Not built (see §6.2) |
 | **Theme Support** | Limited | Full theme customization |
 | **i18n Support** | None | Built-in localization |
 | **Development Tools** | Basic | Full SDK with DevTools |
@@ -1075,8 +1060,8 @@ GET    /api/marketplace/categories     // Plugin categories
 
 ## 14. Security Considerations
 
-1. **Sandboxing**: Plugins run in isolated contexts
-2. **Permission Granularity**: Fine-grained permission control
+1. **No sandbox**: a plugin runs in Alma's server process and can do whatever the user's account can. Isolation is not built
+2. **Permissions**: they gate Alma's plugin API only (see §6)
 3. **Code Signing**: Verify plugin authenticity
 4. **Content Security Policy**: Restrict webview capabilities
 5. **Rate Limiting**: Prevent resource abuse

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"regexp"
 	"strconv"
 	"unicode/utf16"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/yetone/alma/server-go/ai/provider"
 	"github.com/yetone/alma/server-go/ai/providerutils"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/providers"
 )
 
@@ -70,7 +70,7 @@ func rawCustomModel(db *sql.DB, providerID, modelID, name, apiKey, base, provide
 	if base == "" {
 		f = func(*http.Request) (*http.Response, error) { return nil, providers.ErrInvalidURL }
 	}
-	f = rawStreamUsageFallback(CacheControlFallback(f))
+	f = rawStreamUsageFallback(CacheControlFallback(RefusedParams(modelID, f)))
 	return openaicompat.New(openaicompat.Settings{Name: name, BaseURL: base, APIKey: apiKey, Fetch: f, Headers: sdkH, IncludeUsage: true}).ChatModel(modelID), nil
 }
 
@@ -207,7 +207,7 @@ func withBody(req *http.Request, body []byte) *http.Request {
 	return req
 }
 
-var rawStreamOptionsRe = regexp.MustCompile(`(?i)stream_options|include_usage`)
+var rawStreamOptionsRe = lazyre.New(`(?i)stream_options|include_usage`)
 
 // rawStreamUsageFallback is wrapFetchWithStreamUsageFallback: a 4xx answer
 // to a body carrying stream_options whose text names it is retried once

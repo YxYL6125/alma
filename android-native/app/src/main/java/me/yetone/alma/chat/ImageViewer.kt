@@ -10,6 +10,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.drawable.AnimatedImageDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -23,7 +24,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -63,13 +63,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -107,6 +105,7 @@ import me.yetone.alma.design.pressable
 import me.yetone.alma.design.semibold
 import me.yetone.alma.support.Haptics
 import me.yetone.alma.support.ImageCache
+import me.yetone.alma.support.PlayingImage
 
 /** Whoever wants to open an image drops it here; ChatView presents it. */
 @Stable
@@ -119,6 +118,8 @@ class Lightbox {
         val startAnnotating: Boolean = false,
         /** The images a swipe pages through, `url` among them. */
         val urls: List<String> = emptyList(),
+        /** The phone's own copy of [url], as sent: a file opened from the computer. */
+        val file: File? = null,
     )
 
     var item: Item? by mutableStateOf(null)
@@ -128,10 +129,10 @@ class Lightbox {
     /** The conversation's images in reading order, asked for when one opens. */
     var gallery: () -> List<String> = { emptyList() }
 
-    fun show(image: Bitmap, url: String, annotating: Boolean = false) {
+    fun show(image: Bitmap, url: String, annotating: Boolean = false, file: File? = null) {
         Haptics.selection()
         val urls = gallery()
-        item = Item(image = image, url = url, startAnnotating = annotating, urls = if (urls.contains(url)) urls else listOf(url))
+        item = Item(image = image, url = url, startAnnotating = annotating, urls = if (urls.contains(url)) urls else listOf(url), file = file)
     }
 }
 
@@ -226,8 +227,10 @@ fun ImageLightboxView(
         }
     }
 
+    fun copyOf(url: String): File? = item.file.takeIf { url == item.url }
+
     /** The open picture as sent, to save or share; [shown] where it can't be had. */
-    suspend fun whole(url: String, shown: Bitmap): Bitmap = ImageCache.fullImage(url, api) ?: shown
+    suspend fun whole(url: String, shown: Bitmap): Bitmap = ImageCache.fullImage(url, api, copyOf(url)) ?: shown
 
     fun save(url: String, shown: Bitmap) {
         scope.launch {
@@ -247,11 +250,14 @@ fun ImageLightboxView(
     // `.statusBarHidden(chromeHidden)`; light glyphs on the black backdrop otherwise.
     CoverStatusBar(hidden = chromeHidden)
     val open = urls[index]
+    // The open picture playing, when it is one that moves.
+    var moving by remember { mutableStateOf<Pair<String, AnimatedImageDrawable>?>(null) }
+    LaunchedEffect(open) { moving = ImageCache.moving(open, api, copyOf(open))?.let { open to it } }
     val closer = zoom.wanted || annotating
     LaunchedEffect(open, closer, room) {
         if (sharp?.first != open) sharp = null
         if (closer) {
-            if (sharp == null) ImageCache.page(open, api, room.width, room.height, ZOOM_MAX, images[open])?.let { sharp = open to it }
+            if (sharp == null) ImageCache.page(open, api, room.width, room.height, ZOOM_MAX, images[open], copyOf(open))?.let { sharp = open to it }
         } else if (sharp != null) {
             // Back at rest first: the change isn't seen there.
             delay(700)
@@ -279,7 +285,7 @@ fun ImageLightboxView(
             if (editing && onEdit != null && current != null) {
                 ImageAnnotateView(
                     current, onCancel = { annotating = false }, onApply = onEdit, drafting = drafts,
-                    exact = { sharp?.second ?: ImageCache.page(open, api, room.width, room.height, ZOOM_MAX, images[open]) },
+                    exact = { sharp?.second ?: ImageCache.page(open, api, room.width, room.height, ZOOM_MAX, images[open], copyOf(open)) },
                 )
             } else {
                 Box(Modifier.fillMaxSize()) {
@@ -319,13 +325,13 @@ fun ImageLightboxView(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     val image = if (i == index) current else images[urls[i]]
-                                    if (image != null) Picture(image, room, zoom.takeIf { i == index })
+                                    if (image != null) Picture(image, room, zoom.takeIf { i == index }, moving?.takeIf { i == index && it.first == urls[i] }?.second)
                                     else Spinner(color = Color.White)
                                 }
                                 LaunchedEffect(urls[i], room) {
                                     val u = urls[i]
                                     if (images[u] == null) (if (u == item.url) item.image else ImageCache.cached(u, api?.scope))?.let { images[u] = it }
-                                    ImageCache.page(u, api, room.width, room.height, have = images[u])?.let { images[u] = it }
+                                    ImageCache.page(u, api, room.width, room.height, have = images[u], file = copyOf(u))?.let { images[u] = it }
                                 }
                             }
                         }
@@ -506,15 +512,14 @@ private class Zoom {
     var wanted by mutableStateOf(false)
 }
 
-/** A page's picture at its fitted size, the open page's with its [zoom]. */
+/** A page's picture at its fitted size, the open page's with its [zoom] and playing when it is one that moves. */
 @Composable
-private fun Picture(image: Bitmap, room: IntSize, zoom: Zoom?) {
+private fun Picture(image: Bitmap, room: IntSize, zoom: Zoom?, moving: AnimatedImageDrawable?) {
     val density = LocalDensity.current
     val fitted = fitted(image, room.width.toFloat(), room.height.toFloat())
-    Image(
-        remember(image) { image.asImageBitmap() },
-        contentDescription = if (zoom != null) "Image" else null,
-        contentScale = ContentScale.Fit,
+    PlayingImage(
+        image, moving,
+        name = if (zoom != null) "Image" else null,
         modifier = Modifier
             .size(with(density) { fitted.width.toDp() }, with(density) { fitted.height.toDp() })
             .graphicsLayer {

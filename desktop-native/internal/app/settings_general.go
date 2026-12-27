@@ -25,8 +25,44 @@ var translateTargets = []selOpt{
 	{"ko", "한국어"}, {"fr", "Français"}, {"de", "Deutsch"}, {"es", "Español"},
 }
 
+// uiLanguageSystem is the Language row's value for following the system
+// language; general.language stores "" for it.
+const uiLanguageSystem = "system"
+
 // uiLanguages is getSupportedLanguages().
-var uiLanguages = []selOpt{{"en", "English"}, {"zh", "中文"}, {"ja", "日本語"}, {"ru", "Русский"}}
+var uiLanguages = []selOpt{{"en", "English"}, {"zh", "简体中文"}, {"zh-TW", "繁體中文"}, {"ja", "日本語"}, {"ru", "Русский"}, {"ko", "한국어"}, {"vi", "Tiếng Việt"}, {"tr", "Türkçe"}}
+
+// uiLanguageStored maps the Language row's value to general.language:
+// System is stored as "" (no explicit language).
+func uiLanguageStored(v string) string {
+	if v == uiLanguageSystem {
+		return ""
+	}
+	return v
+}
+
+// uiLanguageValue is the Language row's value: System when this computer's
+// general.language names no language (unset, "", "auto" or "system"), else
+// the option its tag reads ("zh-CN" is 简体中文). On a remote computer's settings page it is this
+// computer's, as the words are.
+func (a *App) uiLanguageValue() string {
+	var g map[string]any
+	if a.rcRemote() {
+		if t := a.rcRoot().localTree(); t != nil {
+			g, _ = t["general"].(map[string]any)
+		}
+	} else if a.sw.local != nil {
+		g, _ = a.sw.local["general"].(map[string]any)
+	} else if t := a.localTree(); t != nil {
+		g, _ = t["general"].(map[string]any)
+	}
+	v, _ := g["language"].(string)
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "auto", "system":
+		return uiLanguageSystem
+	}
+	return i18n.CatalogOf(v)
+}
 
 // generalAdvancedAnchors are the rows inside General's Advanced fold; a
 // search jump to one opens the fold.
@@ -61,6 +97,7 @@ func (a *App) settingsGeneral(c *ui.Context, p *theme.Palette) {
 				title: T("settings.toolModel.title", "Tool Model"),
 				desc:  T("settings.generalShort.toolModel", "For titles, memory and other background tasks"),
 				link:  "https://alma.now/docs/settings/general#tool-model",
+				reset: a.modelReset(toolModelPath),
 				below: func() {
 					a.modelSelector(c, p, &s.toolPick, false)
 					s.toolThinkingRow(c, p)
@@ -96,6 +133,7 @@ func (a *App) settingsGeneral(c *ui.Context, p *theme.Palette) {
 			a.featuresRow(c, p) // features_shown.go: which optional features show (X: @Ecc1esia_)
 			if s.on("general.herdrEnabled") {
 				a.hdsAgentsSetting(c, p) // hds_agents_setting.go: installed, or Install (X: @heyiwei5)
+				a.hdsAccountsSetting(c, p) // hds_accounts.go: further logins of Claude Code and Codex (X: @denia37x)
 				a.hdsDefaultAgentRow(c, p) // hds_default_agent.go: default agent for new Herdr chats (X: @DesperateGuts)
 				a.hdsNewWorkspacesRow(c, p) // hds_new_ws_backend.go: new workspaces in Herdr Core or the herdr TUI (Discord: xy)
 				s.toggleRow(c, p, "settings-general-herdr-skip-perms", "general.herdrSkipPermissions",
@@ -257,11 +295,13 @@ func (a *App) generalConfirmRows(c *ui.Context, p *theme.Palette, agents bool) {
 // generalLanguageRow is the language of the app's words.
 func (a *App) generalLanguageRow(c *ui.Context, p *theme.Palette) {
 	s, T := &a.sw, i18n.T
-	// a2: getCurrentLanguage(), the live language. The words are
-	// this computer's, on a remote computer's page too.
-	lang := i18n.Language()
+	// System first: the default follows the system language until a
+	// language is picked. The words are this computer's, on a remote
+	// computer's page too.
+	opts := append([]selOpt{{uiLanguageSystem, T("settings.languageSystem", "System")}}, uiLanguages...)
+	lang := a.uiLanguageValue()
 	a2Mark(c, p, "settings-general-language", sRow(c.Key("language"), p, T("settings.language", "Language"), "", func() {
-		if v, ok := s.rowSelect(c, p, "language", lang, uiLanguages); ok {
+		if v, ok := s.rowSelect(c, p, "language", lang, opts); ok {
 			a.setUILanguage(v)
 			a.invalidateAll()
 		}
@@ -465,6 +505,11 @@ type modelPick struct {
 	// "Select Tool Model" (Memory's memory.toolModel); with a path set the
 	// auto-detected tool model is not the effective one.
 	path, placeholder string
+
+	// pick takes the chosen model instead of a setting's path; width is the
+	// popover's when its trigger is only a button.
+	pick  func(api.Model)
+	width float32
 }
 
 type pickRow struct {
@@ -702,8 +747,12 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 		if st.path != "" {
 			path = st.path
 		}
-		if r.useNone {
-			s.set(path, a2NoneValue(st.path)) // a2_modelpick.go
+		if st.pick != nil {
+			if r.model != nil {
+				st.pick(*r.model)
+			}
+		} else if r.useNone {
+			a.clearModel(path) // settings_reset.go
 		} else if r.model != nil {
 			s.set(path, r.model.Key())
 		}
@@ -713,7 +762,7 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 	sPopUp(st.open)
 	ui.PopoverBase(c, trig, &shown, func(panel ui.Element) {
 		panel.Margin(sgTight, 0, 0, 0)
-		popShadow(panel.Width(trig.Bounds().W).Radius(radiusMd).Clip().Background(p.Popover).Border(1, p.Border), p)
+		popShadow(panel.Width(max(trig.Bounds().W, st.width)).Radius(radiusMd).Clip().Background(p.Popover).Border(1, p.Border), p)
 		_, wh := c.Size()
 		ab := trig.Bounds()
 		if h := panel.Bounds().H; h > 0 {
@@ -801,11 +850,14 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 						}
 						inner.Children(func() {
 							if r.useNone {
-								ui.Icon(c, siX).Size(13, 13).Shrink(0).TextColor(p.MutedForeground)
-								l := T("settings.toolModel.useDefault", "Use default")
-								if vision {
-									l = T("settings.visionModel.disable", "None")
+								icon, l := siKbRotateCcw, T("settings.toolModel.useDefault", "Use Default Tool Model")
+								switch {
+								case vision:
+									icon, l = siX, T("settings.visionModel.disable", "None")
+								case st.path == "": // the tool model itself: Alma picks one
+									l = T("settings.toolModel.automatic", "Pick automatically")
 								}
+								ui.Icon(c, icon).Size(13, 13).Shrink(0).TextColor(p.MutedForeground)
 								ui.Text(c, l).FontSize(textSm).LineHeight(lhSm).TextColor(p.MutedForeground)
 								return
 							}

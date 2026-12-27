@@ -221,7 +221,7 @@ func setAgentCopy(src, name string, on bool, dirs []string) (ok bool) {
 		}
 		ok = false
 	}
-	for _, d := range dirs {
+	for _, d := range AgentsDirFirst(dirs) {
 		dst := filepath.Join(d, name)
 		_, err := os.Stat(dst)
 		mine := err == nil && isMarked(filepath.Join(dst, "SKILL.md"))
@@ -231,6 +231,12 @@ func setAgentCopy(src, name string, on bool, dirs []string) (ok bool) {
 		if !on {
 			if mine {
 				os.RemoveAll(dst)
+			}
+			continue
+		}
+		if InAgentsDir(name, dirs) != "" && HasInAgentsDir(name, d, dirs) {
+			if mine {
+				os.RemoveAll(dst) // its agent reads the one in ~/.agents/skills
 			}
 			continue
 		}
@@ -251,9 +257,13 @@ func refreshAgentCopies(bundled []*jsonx.Object, dirs []string) {
 		}
 		var files map[string][]byte
 		on := false
-		for _, d := range dirs {
+		for _, d := range AgentsDirFirst(dirs) {
 			dst := filepath.Join(d, name)
 			if !isMarked(filepath.Join(dst, "SKILL.md")) {
+				continue
+			}
+			if InAgentsDir(name, dirs) != "" && HasInAgentsDir(name, d, dirs) {
+				os.RemoveAll(dst) // its agent reads the one in ~/.agents/skills
 				continue
 			}
 			on = true
@@ -278,18 +288,6 @@ func setAgentsFlag(sk *jsonx.Object, on bool) {
 	} else {
 		sk.Delete("agents")
 	}
-}
-
-// dropAlmaCopies is l without the skills whose SKILL.md Alma wrote.
-func dropAlmaCopies(l []*jsonx.Object) []*jsonx.Object {
-	out := l[:0:0]
-	for _, sk := range l {
-		if full, _ := sk.Val("fullContent").(string); strings.Contains(full, AgentMarker) {
-			continue
-		}
-		out = append(out, sk)
-	}
-	return out
 }
 
 // updateAgents is PUT /api/skills/:id {agents}: the built-in skill copied
@@ -329,7 +327,7 @@ func (s *Service) updateAgents(w http.ResponseWriter, r *http.Request, db *sql.D
 		return nil
 	}
 	setAgentsFlag(sk, agentCopyOn(name, dirs))
-	snap := sk.Clone()
+	snap := withText(sk)
 	s.mu.Unlock()
 	if s.Broadcast != nil {
 		s.Broadcast("skill_updated", snap)

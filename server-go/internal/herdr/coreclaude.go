@@ -22,8 +22,8 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +31,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/herdrtranscript"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // The labels Alma puts on a terminal it found a session for.
@@ -173,7 +174,7 @@ type CoreClaude struct {
 type claudeRead struct {
 	dirs     []string // the folders the answers were taken in
 	sessions map[int]*ClaudeFileSession
-	names    map[string]map[string]bool // folder → its sessions/ names; nil: unknown
+	names    map[string][]string // folder → its sessions/ names; nil: unknown
 }
 
 // BeginRead starts a snapshot read (see claudeRead); EndRead ends it.
@@ -182,7 +183,7 @@ func (c *CoreClaude) BeginRead() {
 		return
 	}
 	c.mu.Lock()
-	c.read = &claudeRead{sessions: map[int]*ClaudeFileSession{}, names: map[string]map[string]bool{}}
+	c.read = &claudeRead{sessions: map[int]*ClaudeFileSession{}, names: map[string][]string{}}
 	c.mu.Unlock()
 }
 
@@ -196,25 +197,16 @@ func (c *CoreClaude) EndRead() {
 	c.mu.Unlock()
 }
 
-// sessionNames is dir's sessions/ names in this read; nil when they can't
-// be listed (each file is stat'ed then, as outside a read).
-func (r *claudeRead) sessionNames(dir string) map[string]bool {
+// sessionNames is dir's sessions/ names in this read, sorted; nil when they
+// can't be listed (each file is stat'ed then, as outside a read). A folder
+// nothing came to or left is not listed again.
+func (r *claudeRead) sessionNames(dir string) []string {
 	if names, ok := r.names[dir]; ok {
 		return names
 	}
-	var names map[string]bool
-	f, err := os.Open(filepath.Join(dir, "sessions"))
-	if err == nil {
-		list, err := f.Readdirnames(-1)
-		f.Close()
-		if err == nil {
-			names = make(map[string]bool, len(list))
-			for _, n := range list {
-				names[n] = true
-			}
-		}
-	} else if errors.Is(err, fs.ErrNotExist) {
-		names = map[string]bool{}
+	names, err := herdrtranscript.DirNames(filepath.Join(dir, "sessions"))
+	if names == nil && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+		names = []string{}
 	}
 	r.names[dir] = names
 	return names
@@ -420,7 +412,7 @@ func isLiveTerminal(t *jsonx.Object) bool {
 
 // machineRe is core-machine.ts's machine pattern; MachineOf follows it
 // without the regexp.
-var machineRe = regexp.MustCompile(`^([^/]+)/(.+)$`)
+var machineRe = lazyre.New(`^([^/]+)/(.+)$`)
 
 // MachineOf is core-machine.ts machineOf: the other machine an address is
 // on, "" for this one.
@@ -441,8 +433,8 @@ func labelOf(t *jsonx.Object, k string) (string, bool) {
 
 var (
 	jsDotPlus      = `[^\n\r\x{2028}\x{2029}]+`
-	jsDecimal      = regexp.MustCompile(`^[+-]?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$`)
-	jsRadix        = regexp.MustCompile(`^0([xXoObB])([0-9a-fA-F]+)$`)
+	jsDecimal      = lazyre.New(`^[+-]?(?:Infinity|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$`)
+	jsRadix        = lazyre.New(`^0([xXoObB])([0-9a-fA-F]+)$`)
 )
 
 // numberOf is JS Number(s) for a string.
@@ -503,9 +495,9 @@ func labelledClaudeOf(t *jsonx.Object) (claudeLast, bool) {
 }
 
 var (
-	sessionIDRe = regexp.MustCompile(`^[\w-]{8,}$`)
-	parkedIDRe  = regexp.MustCompile(`^[\w-]{4,}$`)
-	pidFileRe   = regexp.MustCompile(`^\d+\.json$`)
+	sessionIDRe = lazyre.New(`^[\w-]{8,}$`)
+	parkedIDRe  = lazyre.New(`^[\w-]{4,}$`)
+	pidFileRe   = lazyre.New(`^\d+\.json$`)
 )
 
 func mtimeOf(fi os.FileInfo) float64 {
@@ -546,8 +538,10 @@ func (c *CoreClaude) claudeSessionIn(dirs []string, pid int, r *claudeRead) *Cla
 	for _, dir := range dirs {
 		base := strconv.Itoa(pid) + ".json"
 		if r != nil {
-			if names := r.sessionNames(dir); names != nil && !names[base] {
-				continue
+			if names := r.sessionNames(dir); names != nil {
+				if _, has := slices.BinarySearch(names, base); !has {
+					continue
+				}
 			}
 		}
 		file := filepath.Join(dir, "sessions", base)

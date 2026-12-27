@@ -297,6 +297,38 @@ export function limitMenuOpen(screen: string): boolean {
     return waitsOnPerson(screen) && /^[ \t]*(?:[❯›>][ \t]*)?[0-9]{1,2}[.)][ \t]+stop and wait\b.*\blimit\b/im.test(own);
 }
 
+// The rows of Codex's popup over a session resumed with its goal paused.
+// The title may share its line with what the popup is drawn over.
+const GOAL_PROMPT_TITLE = /\bResume paused goal\?[ \t]*$/;
+const GOAL_PROMPT_RESUME = /^[ \t]*(?:([❯›>])[ \t]*)?1[.)][ \t]+Resume goal\b/;
+const GOAL_PROMPT_LEAVE = /^[ \t]*(?:([❯›>])[ \t]*)?2[.)][ \t]+Leave paused\b/;
+
+/**
+ * Codex's "Resume paused goal? 1. Resume goal 2. Leave paused" is open. Codex
+ * asks it whenever a session whose goal is paused, blocked or out of usage is
+ * resumed, "Resume goal" picked: a message sent then is lost and its Enter
+ * starts the goal again (X: @Tomyu_2034). It has the input box under it, so
+ * showsChoice doesn't see it. Never while a turn runs: Esc would stop that one.
+ */
+export function goalPromptOpen(screen: string): boolean {
+    const rows = blankHcNotes(screen.split(/\r?\n/));
+    for (let i = rows.length - 1; i >= 0; i--) {
+        const leave = GOAL_PROMPT_LEAVE.exec(rows[i]);
+        if (!leave) continue;
+        // A narrow pane wraps each choice's words, and the goal's.
+        for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
+            const resume = GOAL_PROMPT_RESUME.exec(rows[j]);
+            if (!resume) continue;
+            if (!resume[1] === !leave[1]) return false;
+            for (let k = j - 1; k >= Math.max(0, j - 16); k--)
+                if (GOAL_PROMPT_TITLE.test(rows[k])) return !/\besc to interrupt\b/i.test(rows.slice(i).join('\n'));
+            return false;
+        }
+        return false;
+    }
+    return false;
+}
+
 /**
  * Whether agy's screen is a dialog of its own after its turn: the quota
  * limit's "Add AI credits / Switch model / Not now" over "Keyboard: ↑/↓
@@ -307,6 +339,46 @@ export function limitMenuOpen(screen: string): boolean {
  */
 export function agyDialogAsks(screen: string): boolean {
     return waitsOnPerson(screen) && !/^Keyboard:.*\besc\s+Go Back\b/im.test(screen);
+}
+
+/** The line Hermes draws over its message box, and under it from 64 columns on. */
+const HERMES_RULE = /^─{20,}$/;
+/** The width from which Hermes closes its box with a line (`_use_minimal_tui_chrome`). */
+const HERMES_BOX_MIN = 64;
+
+/** What Hermes does, by its screen: `blocked` at a command to allow, `ask` at a question or a password. */
+export type HermesState = 'working' | 'blocked' | 'ask' | 'idle';
+
+/**
+ * What Hermes does, from the mark its message box begins with; null when no
+ * box is seen. Hermes tells hc nothing (no OSC 7501), and what it writes
+ * beside the marks is in the person's language, so only the marks are read
+ * (`_get_tui_prompt_fragments`).
+ */
+export function hermesScreen(screen: string): HermesState | null {
+    const rows = screen
+        .split(/\r?\n/)
+        .map(l => l.trim())
+        .filter(Boolean)
+        .slice(-20);
+    const lineAbove = (from: number, same?: string): number => {
+        for (let i = from; i >= 0; i--) if (HERMES_RULE.test(rows[i]) && (same === undefined || rows[i] === same)) return i;
+        return -1;
+    };
+    let top = lineAbove(rows.length - 1);
+    if (top < 0) return null;
+    if (rows[top].length >= HERMES_BOX_MIN) top = lineAbove(top - 1, rows[top]);
+    // A narrow box has one line, as the conversation's own have; the status
+    // bar over it tells them apart.
+    else if (!rows[top - 1]?.startsWith('☤ ')) return null;
+    const box = top < 0 ? undefined : rows[top + 1];
+    if (box === undefined) return null;
+    if (box.startsWith('⚠')) return 'blocked';
+    if (/^(?:🔐|🔑|⚙|✎|\?(?: |$))/u.test(box)) return 'ask';
+    if (/^(?:☤|[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏](?: |$))/u.test(box)) return 'working';
+    // Listening to the person, over whatever it does.
+    if (/^[●◉]/u.test(box)) return null;
+    return 'idle';
 }
 
 function numberedApproval(screen: string): boolean {

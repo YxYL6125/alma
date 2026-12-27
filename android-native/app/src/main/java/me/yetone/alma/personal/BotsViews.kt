@@ -42,6 +42,8 @@ import me.yetone.alma.design.rememberSheetState
 import me.yetone.alma.support.Haptics
 import me.yetone.alma.support.JsonValue
 import me.yetone.alma.support.L10n
+import me.yetone.alma.threads.BotsOrderView
+import me.yetone.alma.threads.canOrderBots
 
 // MARK: - Helpers
 
@@ -141,7 +143,7 @@ internal fun FormInputField(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            T(label, IosFont.caption.copy(fontWeight = FontWeight.Medium), Sys.secondaryLabel, maxLines = 1)
+            if (label.isNotEmpty()) T(label, IosFont.caption.copy(fontWeight = FontWeight.Medium), Sys.secondaryLabel, maxLines = 1)
             Box(
                 Modifier
                     .fillMaxWidth()
@@ -806,11 +808,13 @@ fun BotsDirectorySheet(
     /** New Room alone, [withBot] in it already, with no directory under it. */
     newRoom: Boolean = false,
     withBot: String? = null,
+    /** The directory with New Bot open over it. */
+    newBot: Boolean = false,
     onDismiss: () -> Unit,
 ) {
     val sheet = rememberSheetState()
     val scope = rememberCoroutineScope()
-    val path = rememberNavPath()
+    val path = rememberNavPath { if (newBot) listOf(BotsNavPage.NEW_BOT) else emptyList() }
 
     fun dismiss() {
         scope.launch { sheet.hide() }.invokeOnCompletion { onDismiss() }
@@ -935,6 +939,7 @@ private fun BotsDirectoryRoot(
     var busy by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var pendingDelete by remember { mutableStateOf<BotProfile?>(null) }
+    var ordering by remember { mutableStateOf(false) }
 
     LaunchedEffect(app.api) {
         app.bots.refresh(app.api)
@@ -1030,6 +1035,27 @@ private fun BotsDirectoryRoot(
                 T(it, IosFont.footnote, Theme.Text.destructive, Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
             }
 
+            app.bots.listError?.let { reason ->
+                IosSection {
+                    IosRow(separator = true) { T(reason, IosFont.footnote, Sys.secondaryLabel) }
+                    IosRow(
+                        onClick = {
+                            if (!busy) {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        app.bots.refresh(app.api)
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        },
+                        separator = false,
+                    ) { T("Try Again", IosFont.body, Theme.accent) }
+                }
+            }
+
             val pending = app.bots.pendingProposals
             if (pending.isNotEmpty()) {
                 IosSection(header = "Pending Bot Proposals") {
@@ -1091,6 +1117,8 @@ private fun BotsDirectoryRoot(
                     app.bots.rooms.forEach { room ->
                         SwipeRow(
                             trailing = listOf(SwipeAction("Delete", "trash", Sys.red) { deleteRoom(room.threadId) }),
+                            // Nothing brings a room back: it takes the tap.
+                            fullSwipe = false,
                         ) {
                             IosRow(
                                 Modifier.background(LocalSectionFill.current ?: Theme.Surface.cell),
@@ -1141,11 +1169,15 @@ private fun BotsDirectoryRoot(
                 }
             },
             trailing = {
-                if (onDismiss != null) NavTextButton("Done") { onDismiss() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (app.canOrderBots) NavCircleButton("arrow.up.arrow.down", "Arrange Bots") { ordering = true }
+                    if (onDismiss != null) NavTextButton("Done") { onDismiss() }
+                }
             },
         )
     }
 
+    if (ordering) BotsOrderView(app) { ordering = false }
     pendingDelete?.let { bot ->
         BotDeleteConfirmation(bot, onDelete = { deleteBot(bot) }, onDismiss = { pendingDelete = null })
     }
@@ -1307,6 +1339,8 @@ private fun BotDetailPage(
     var budgetText by remember(bot.id) { mutableStateOf(bot.dailyBudgetUsd?.toString() ?: "") }
     var enabled by remember(bot.id) { mutableStateOf(bot.enabled) }
     var soul by remember(bot.id) { mutableStateOf("") }
+    var user by remember(bot.id) { mutableStateOf<String?>(null) }
+    var showUser by remember(bot.id) { mutableStateOf(false) }
     var groups by remember(bot.id) { mutableStateOf<List<BotGroupMembership>>(emptyList()) }
     var loaded by remember(bot.id) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -1322,6 +1356,10 @@ private fun BotDetailPage(
         try {
             val d = api.botDetail(bot.id)
             soul = d.soul
+            if (user == null) { // read again, it would take what was typed
+                user = d.user
+                showUser = !d.user.isNullOrEmpty()
+            }
             groups = d.groups
             channels = d.bot.channels
         } catch (e: Throwable) {
@@ -1455,6 +1493,44 @@ private fun BotDetailPage(
                         separator = false,
                     ) {
                         T("Save SOUL", IosFont.body.copy(fontWeight = FontWeight.Medium), Theme.accent)
+                    }
+                }
+            }
+
+            user?.let { text ->
+                IosSection {
+                    IosRow(onClick = { showUser = !showUser }, separator = showUser) {
+                        T("Who it talks with (USER.md)", IosFont.body, Sys.label, Modifier.weight(1f))
+                        Sym(if (showUser) "chevron.up" else "chevron.down", 13.dp, Sys.tertiaryLabel)
+                    }
+                    if (showUser) {
+                        FormInputField(
+                            "", text, { user = it },
+                            placeholder = "Their name, how to address them… Empty: your own profile.",
+                            singleLine = false, minHeight = 80.dp,
+                        )
+                        IosRow(
+                            onClick = {
+                                if (busy) return@IosRow
+                                val api = app.api ?: return@IosRow
+                                busy = true
+                                errorText = null
+                                message = null
+                                scope.launch {
+                                    try {
+                                        api.updateBotUser(bot.id, text)
+                                        message = "Saved"
+                                    } catch (e: Throwable) {
+                                        errorText = e.message
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            separator = false,
+                        ) {
+                            T("Save", IosFont.body.copy(fontWeight = FontWeight.Medium), Theme.accent)
+                        }
                     }
                 }
             }

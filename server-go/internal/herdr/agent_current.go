@@ -10,13 +10,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/yetone/alma/server-go/internal/herdrtranscript"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // AgentCurrent is a model and a thinking level an agent's config starts it
@@ -48,6 +48,10 @@ type AgentConfigRoots struct {
 	Home    string
 	Cwd     string
 	Managed *string
+
+	// Wsl is the WSL distro these are in, "" for this computer: the agent's
+	// own commands are run there.
+	Wsl string
 }
 
 func liveConfigRoots(cwd string) AgentConfigRoots {
@@ -70,12 +74,12 @@ func rootsHome(r AgentConfigRoots) string {
 }
 
 var (
-	reLineSplit = regexp.MustCompile(`\r?\n`)
-	reTomlTable = regexp.MustCompile(`^\[\s*(.+?)\s*\]\s*(?:#.*)?$`)
-	reTomlKV    = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$`)
-	reTomlBool  = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*(true|false)\s*(?:#.*)?$`)
-	reTomlArr   = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*=\s*(\[[^\]]*\])\s*(?:#.*)?$`)
-	reTomlEsc   = regexp.MustCompile(`\\(.)`)
+	reLineSplit = lazyre.New(`\r?\n`)
+	reTomlTable = lazyre.New(`^\[\s*(.+?)\s*\]\s*(?:#.*)?$`)
+	reTomlKV    = lazyre.New(`^([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|'([^']*)')\s*(?:#.*)?$`)
+	reTomlBool  = lazyre.New(`^([A-Za-z0-9_-]+)\s*=\s*(true|false)\s*(?:#.*)?$`)
+	reTomlArr   = lazyre.New(`^([A-Za-z0-9_-]+)\s*=\s*(\[[^\]]*\])\s*(?:#.*)?$`)
+	reTomlEsc   = lazyre.New(`\\(.)`)
 )
 
 type tomlTable struct {
@@ -330,7 +334,7 @@ func expandConfigHome(raw, home string) string {
 	return raw
 }
 
-var reTrailingComma = regexp.MustCompile(`,\s*([}\]])`)
+var reTrailingComma = lazyre.New(`,\s*([}\]])`)
 
 func stripJSONComments(text string) string {
 	var out strings.Builder
@@ -558,7 +562,7 @@ func CodexCurrent(r AgentConfigRoots) AgentCurrent {
 	return AgentCurrent{Model: model, Effort: strings.ToLower(pick("model_reasoning_effort"))}
 }
 
-var reClaudeOpusTier = regexp.MustCompile(`max|team|enterprise|pro`)
+var reClaudeOpusTier = lazyre.New(`max|team|enterprise|pro`)
 
 // ClaudeCurrent is claudeCurrent: the start model and effort Claude Code's
 // settings and environment give a session with no --model / --effort, plus
@@ -760,9 +764,9 @@ var (
 		"off": true, "minimal": true, "low": true, "medium": true,
 		"high": true, "xhigh": true, "max": true, "auto": true,
 	}
-	reYamlTopKey        = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*:(.*)$`)
-	reYamlDefaultKey    = regexp.MustCompile(`^(?:"default"|'default'|default)\s*:(.*)$`)
-	reYamlInlineDefault = regexp.MustCompile(`(?:^|[{,\s])(?:"default"|'default'|default)\s*:\s*("[^"]*"|'[^']*'|[^,}\s#]+)`)
+	reYamlTopKey        = lazyre.New(`^([A-Za-z0-9_-]+)\s*:(.*)$`)
+	reYamlDefaultKey    = lazyre.New(`^(?:"default"|'default'|default)\s*:(.*)$`)
+	reYamlInlineDefault = lazyre.New(`(?:^|[{,\s])(?:"default"|'default'|default)\s*:\s*("[^"]*"|'[^']*'|[^,}\s#]+)`)
 )
 
 func unquoteYamlScalar(raw string) string {
@@ -928,8 +932,8 @@ func OmpCurrent(r AgentConfigRoots) AgentCurrent {
 
 var (
 	agyEffortsSet   = map[string]bool{"none": true, "low": true, "medium": true, "high": true, "xhigh": true, "max": true}
-	reAgyLabelSplit = regexp.MustCompile(`^(.*\S)\s*\(([A-Za-z]+)\)$`)
-	reAgyIDSplit    = regexp.MustCompile(`^(.+)-([a-z]+)$`)
+	reAgyLabelSplit = lazyre.New(`^(.*\S)\s*\(([A-Za-z]+)\)$`)
+	reAgyIDSplit    = lazyre.New(`^(.+)-([a-z]+)$`)
 )
 
 func agySplit(raw string) (base, effort string) {
@@ -1276,12 +1280,15 @@ func AgentCurrentOf(agent string, r AgentConfigRoots) AgentCurrent {
 	return AgentCurrentWithModels(agent, r, nil)
 }
 
-// ClaudeModels is claudeModels: Claude Code's `/model` aliases, each
-// labelled with the model it runs where the user (or a gateway such as
-// Magpie) pointed it elsewhere through ANTHROPIC_DEFAULT_*_MODEL (by its
-// _NAME when one is set), then the other models they configured; Claude's
-// own aliases as they are when nothing is (Discord: jym).
-func ClaudeModels(r AgentConfigRoots) []AgentModel {
+// ClaudeModels is claudeModels: Claude Code's `/model` list (listed,
+// ClaudeListedModels; its aliases alone when nil), an alias labelled with
+// the model it runs where the user (or a gateway such as Magpie) pointed it
+// elsewhere through ANTHROPIC_DEFAULT_*_MODEL (by its _NAME when one is
+// set), then the other models they configured (Discord: jym). The rows of a
+// `modelPicker` setting come right after the list, or alone when it
+// replaces the built-in one, as in Claude Code's own /model
+// (Discord: runtu).
+func ClaudeModels(r AgentConfigRoots, listed []AgentModel) []AgentModel {
 	home := rootsHome(r)
 	customDir := jsonx.TrimJS(r.Env["CLAUDE_CONFIG_DIR"])
 	dir := filepath.Join(home, ".claude")
@@ -1292,10 +1299,15 @@ func ClaudeModels(r AgentConfigRoots) []AgentModel {
 	if r.Managed != nil {
 		managed = *r.Managed
 	}
+	rows, only := claudePickerRows(herdrtranscript.SettingsLayers(dir, "", managed))
+	if only {
+		return rows
+	}
+	builtIns := claudeBuiltIns(listed)
 	layers := herdrtranscript.SettingsLayers(dir, r.Cwd, managed)
 	c, err := herdrtranscript.ModelConfigOf(r.Env, layers, nil, nil)
 	if err != nil || c == nil {
-		return claudeModels
+		return addClaudeModels(builtIns, rows)
 	}
 	merged := map[string]string{}
 	for k, v := range r.Env {
@@ -1316,26 +1328,75 @@ func ClaudeModels(r AgentConfigRoots) []AgentModel {
 	for _, kv := range c.Aliases {
 		runs[kv[0]] = kv[1]
 	}
-	out := make([]AgentModel, 0, len(claudeModels)+len(c.Configured))
-	for _, m := range claudeModels {
+	out := make([]AgentModel, 0, len(builtIns)+len(c.Configured))
+	for _, m := range builtIns {
 		base := strings.TrimSuffix(m.ID, "[1m]")
 		if to := runs[base]; to != "" {
 			name := strings.TrimSpace(merged["ANTHROPIC_DEFAULT_"+strings.ToUpper(base)+"_MODEL_NAME"])
 			if name == "" {
 				name = to
 			}
-			label := m.Label
-			if label == "" {
-				label = m.ID
+			label := m.ID
+			if i := slices.IndexFunc(claudeModels, func(a AgentModel) bool { return a.ID == m.ID }); i >= 0 {
+				label = claudeModels[i].Label
 			}
 			m.Label = label + " · " + name
 		}
 		out = append(out, m)
 	}
+	out = addClaudeModels(out, rows)
 	for _, id := range c.Configured {
-		if !slices.ContainsFunc(out, func(m AgentModel) bool { return strings.EqualFold(m.ID, id) }) {
-			out = append(out, AgentModel{ID: id})
+		// The version an alias is named by is that alias.
+		if v := claudeVersionName(id); claudeOwnIDRE.MatchString(id) && slices.ContainsFunc(out, func(m AgentModel) bool { return m.Label == v }) {
+			continue
+		}
+		out = addClaudeModels(out, []AgentModel{{ID: id}})
+	}
+	return out
+}
+
+// addClaudeModels appends the models of more that out doesn't list yet.
+func addClaudeModels(out, more []AgentModel) []AgentModel {
+	for _, n := range more {
+		if !slices.ContainsFunc(out, func(m AgentModel) bool { return strings.EqualFold(m.ID, n.ID) }) {
+			out = append(out, n)
 		}
 	}
 	return out
+}
+
+// claudePickerRows is claudePickerRows: the rows of the `modelPicker`
+// setting and whether they replace the built-in list. Claude Code takes
+// the whole setting from the highest layer that has one, managed over the
+// user's; a project's settings can't set it, so layers holds only those
+// two. A row without a model is left out, and a setting with no row left
+// replaces nothing.
+func claudePickerRows(layers []any) ([]AgentModel, bool) {
+	var picker *jsonx.Object
+	for _, layer := range layers {
+		if lo, ok := jsonx.AsObject(layer); ok {
+			if p, ok := jsonx.AsObject(lo.Val("modelPicker")); ok {
+				picker = p
+			}
+		}
+	}
+	if picker == nil {
+		return nil, false
+	}
+	options, _ := picker.Val("options").([]any)
+	var rows []AgentModel
+	for _, option := range options {
+		o, ok := jsonx.AsObject(option)
+		if !ok {
+			continue
+		}
+		text := func(k string) string {
+			v, _ := o.Val(k).(string)
+			return jsonx.TrimJS(v)
+		}
+		if id := text("model"); id != "" {
+			rows = addClaudeModels(rows, []AgentModel{{ID: id, Label: text("label"), Description: text("description")}})
+		}
+	}
+	return rows, len(rows) > 0 && picker.Val("replaceBuiltInOptions") == true
 }

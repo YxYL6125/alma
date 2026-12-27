@@ -11,11 +11,12 @@ import me.yetone.alma.design.lift
 import me.yetone.alma.design.iosBottomSafeArea
 import me.yetone.alma.design.iosBottomInset
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -48,12 +49,15 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +66,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -71,11 +76,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
@@ -102,12 +114,16 @@ import me.yetone.alma.design.pressable
 import me.yetone.alma.markdown.Highlighter
 import me.yetone.alma.markdown.MarkdownDocument
 import me.yetone.alma.markdown.expandTabs
-import me.yetone.alma.markdown.fitLines
 import me.yetone.alma.networking.ApiError
 import me.yetone.alma.support.Defaults
 import me.yetone.alma.support.Haptics
 import java.io.File
+import kotlin.math.ceil
 import kotlin.math.max
+import kotlinx.coroutines.flow.first
+import me.yetone.alma.support.ImageCache
+import me.yetone.alma.support.PlayingImage
+import me.yetone.alma.support.movingPicture
 
 @Composable
 fun FilePreviewView(
@@ -121,7 +137,7 @@ fun FilePreviewView(
     val scope = rememberCoroutineScope()
 
     var content by remember(path) { mutableStateOf<FileContent?>(null) }
-    var image by remember(path) { mutableStateOf<Bitmap?>(null) }
+    val picture = remember(path) { PictureFile() }
     /** The image's own bytes under its own name, for Share. */
     var imageFile by remember(path) { mutableStateOf<File?>(null) }
     /** A PDF or Office/iWork file, copied to a temp file under its own name.
@@ -161,10 +177,8 @@ fun FilePreviewView(
             when {
                 isImage -> {
                     val data = api.anyFileBytes(wid, path, ws.cacheVersion(path))
-                    val img = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(data, 0, data.size) }
-                        ?: throw ApiError(0, "Not a readable image.")
-                    image = img
-                    imageFile = withContext(Dispatchers.IO) { runCatching { tempCopy(context, "share", name, data) }.getOrNull() }
+                    if (!picture.open(data)) throw ApiError(0, "Not a readable image.")
+                    imageFile = withContext(Dispatchers.IO) { runCatching { pictureCopy(context, path, data) }.getOrNull() }
                 }
                 isDocument -> {
                     val data = api.anyFileBytes(wid, path, ws.cacheVersion(path))
@@ -226,7 +240,7 @@ fun FilePreviewView(
         name,
         trailing = {
             val c = content
-            val img = image
+            val img = picture.shown
             val showsMarkdownToggle = (isMarkdown || isPage) && c != null
             val showsShare = shareFile != null && (c?.tooLarge == false || document != null)
             val showsCopy = c != null && !c.tooLarge
@@ -290,11 +304,11 @@ fun FilePreviewView(
                 }
             }
         },
-        still = error != null && content == null && image == null && document == null,
+        still = error != null && content == null && picture.shown == null && document == null,
     ) {
-        Box(Modifier.fillMaxSize().background(Theme.Surface.background)) {
+        Box(Modifier.fillMaxSize().onSizeChanged { picture.room = it }.background(Theme.Surface.background)) {
             val c = content
-            val img = image
+            val img = picture.shown
             val doc = document
             val err = error
             when {
@@ -305,16 +319,7 @@ fun FilePreviewView(
                         UnavailableActionButton("Try Again") { scope.launch { load() } }
                     }
                 }
-                img != null -> BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Image(
-                        img.asImageBitmap(), contentDescription = name, contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .sizeIn(maxWidth = maxWidth - Theme.Spacing.gutter * 2, maxHeight = maxHeight - 32.dp)
-                            .aspectRatio(img.width.toFloat() / max(1, img.height))
-                            .clip(RoundedCornerShape(12.dp))
-                            .pressable { lightbox?.show(img, path) },
-                    )
-                }
+                img != null -> PicturePage(picture, img, name, imageFile) { lightbox?.show(img, path, file = imageFile) }
                 doc != null -> key(documentRevision) {
                     if (FileKind.isPDF(name)) PDFDocumentView(doc) else OfficeDocumentView(doc, name)
                 }
@@ -339,6 +344,57 @@ fun FilePreviewView(
             }
         }
     }
+}
+
+/**
+ * A picture opened from its file, with the pixels its page shows. A camera's
+ * photo is 48 MB unpacked whole and its page shows 3 of them; past 100 MB
+ * Android draws no picture at all, and ended the app over it.
+ */
+@Stable
+internal class PictureFile {
+    var shown by mutableStateOf<Bitmap?>(null); private set
+    /** The same playing, when it is a picture that moves (a GIF). */
+    var moving by mutableStateOf<AnimatedImageDrawable?>(null); private set
+    /** The page's own size, once it has one. */
+    var room by mutableStateOf(IntSize.Zero)
+
+    /** False when [data] is no picture. */
+    suspend fun open(data: ByteArray): Boolean {
+        val box = snapshotFlow { room }.first { it.width > 0 && it.height > 0 }
+        shown = withContext(Dispatchers.Default) { ImageCache.decodePage(data, box.width, box.height, 1f, null) } ?: return false
+        moving = movingPicture(data)
+        return true
+    }
+
+    /** The page has grown (the phone was turned, the sheet pulled wide): more of what [file] has. */
+    suspend fun fill(file: File) {
+        val box = room
+        ImageCache.page("", null, box.width, box.height, have = shown, file = file)?.let { shown = it }
+    }
+}
+
+@Composable
+internal fun PicturePage(picture: PictureFile, img: Bitmap, name: String, file: File?, onOpen: () -> Unit) {
+    LaunchedEffect(picture.room, file) { if (file != null) picture.fill(file) }
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        PlayingImage(
+            img, picture.moving, name,
+            modifier = Modifier
+                .sizeIn(maxWidth = maxWidth - Theme.Spacing.gutter * 2, maxHeight = maxHeight - 32.dp)
+                .aspectRatio(img.width.toFloat() / max(1, img.height))
+                .clip(RoundedCornerShape(12.dp))
+                .pressable(onClick = onOpen),
+        )
+    }
+}
+
+/** The picture under its own name, to share and to zoom in to; one of the
+ *  same name from another folder doesn't take its place. */
+internal fun pictureCopy(context: Context, path: String, data: ByteArray): File {
+    val yesterday = System.currentTimeMillis() - 24 * 3600_000L
+    File(context.cacheDir, "pictures").listFiles()?.forEach { if (it.lastModified() < yesterday) it.deleteRecursively() }
+    return tempCopy(context, "pictures/" + Integer.toHexString(path.hashCode()), path.substringAfterLast('/'), data)
 }
 
 /** The bytes under the file's own name: the renderer picks by extension,
@@ -381,9 +437,10 @@ private fun share(context: Context, file: File) {
  * Monospaced source with a line-number gutter. Long lines wrap at the
  * screen's edge onto rows with an empty gutter, so a phone reads a log or a
  * Chinese note without scrolling sideways (X: @LinChristi58144: "版面溢出，
- * 需要左右滑动"). Each row is its own lazily built line, so a big file with a
- * long line (a Surge config's base64 cert) never grows one text past what
- * the renderer will draw.
+ * 需要左右滑动"). Rows are built lazily, [SourceBlock.ROWS] to a text, so a
+ * big file with a long line (a Surge config's base64 cert) never grows one
+ * text past what the renderer will draw, and a flick through a log makes one
+ * text for eight rows instead of eight.
  */
 @Composable
 fun SourceView(text: String, language: String, truncated: Boolean = false) {
@@ -404,11 +461,13 @@ fun SourceView(text: String, language: String, truncated: Boolean = false) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         // The columns a row holds at this width.
         val columns = max(20f, (maxWidth - gutter - 12.dp - Theme.Spacing.gutter * 2 - 2.dp) / cw)
-        var rows by remember { mutableStateOf<List<SourceRow>>(emptyList()) }
+        var blocks by remember { mutableStateOf<List<SourceBlock>>(emptyList()) }
         LaunchedEffect(text, language, dark, columns, wide) {
-            rows = withContext(Dispatchers.Default) { buildSourceRows(text, language, dark, columns, wide) }
+            blocks = withContext(Dispatchers.Default) { buildSourceBlocks(text, language, dark, columns, wide) }
         }
-        SelectionContainer {
+        val system = LocalClipboard.current
+        val clipboard = remember(system) { SourceClipboard(system) }
+        CompositionLocalProvider(LocalClipboard provides clipboard) { SelectionContainer {
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -416,16 +475,17 @@ fun SourceView(text: String, language: String, truncated: Boolean = false) {
                     top = 12.dp, bottom = 12.dp + bottomInset,
                 ),
             ) {
-                items(rows, key = { it.id }) { row ->
-                    // Each row is one line: clamp it to the code line height, which
-                    // Compose won't shrink below JetBrains Mono's taller natural extent.
-                    Row(Modifier.fitLines(font.lineHeight)) {
-                        Text(
-                            row.number?.toString() ?: "", Modifier.width(gutter),
-                            color = Sys.tertiaryLabel, style = font, textAlign = TextAlign.End, maxLines = 1, softWrap = false,
-                        )
+                items(blocks, key = { it.id }) { block ->
+                    Row {
+                        // Not part of what is copied.
+                        DisableSelection {
+                            Text(
+                                block.numbers, Modifier.width(gutter).fitRows(font.lineHeight, block.rows),
+                                color = Sys.tertiaryLabel, style = font, textAlign = TextAlign.End, softWrap = false,
+                            )
+                        }
                         Spacer(Modifier.width(12.dp))
-                        Text(row.text, style = font, maxLines = 1, softWrap = false)
+                        Text(block.text, Modifier.fitRows(font.lineHeight, block.rows), style = font, softWrap = false)
                     }
                 }
                 if (truncated) {
@@ -437,26 +497,69 @@ fun SourceView(text: String, language: String, truncated: Boolean = false) {
                     }
                 }
             }
-        }
+        } }
     }
 }
 
-private class SourceRow(val id: Int, val number: Int?, val text: AnnotatedString)
+/** A text of [rows] rows, as tall as its rows: Compose won't shrink one below
+ *  JetBrains Mono's taller natural extent, and rounds a row's pitch up. */
+internal fun Modifier.fitRows(lineHeight: TextUnit, rows: Int) = layout { measurable, constraints ->
+    val p = measurable.measure(constraints)
+    val height = rows * ceil(lineHeight.toPx()).toInt()
+    layout(p.width, height) { p.place(0, (height - p.height) / 2) }
+}
 
-private fun buildSourceRows(text: String, language: String, dark: Boolean, columns: Float, wide: Float): List<SourceRow> {
+/** A few rows shown as one text, their numbers as another: a row that goes on from the one above has none. */
+internal class SourceBlock(val id: Int, val rows: Int, val numbers: String, val text: AnnotatedString) {
+    companion object {
+        const val ROWS = 8
+        // Invisible marks for what a copy needs to know and a row doesn't show.
+        /** After a row the screen's edge cut: the line goes on. */
+        const val WRAP = '\u2063'
+        /** After a block's last row, when the line ends there. */
+        const val LINE = '\u2064'
+        /** After a table's cell that isn't its row's last. */
+        const val CELL = '\u2062'
+
+        /** The file's own lines out of rows picked from blocks: a selection joins its texts with nothing between. */
+        fun copied(rows: String): String =
+            (if (rows.endsWith(LINE) || rows.endsWith(CELL)) rows.dropLast(1) else rows).replace("$WRAP\n", "").replace("$WRAP", "").replace(LINE, '\n').replace(CELL, '\t')
+    }
+}
+
+/** What a selection in [SourceView] copies: the file's lines, not the screen's rows. */
+internal class SourceClipboard(private val system: Clipboard) : Clipboard by system {
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        val text = clipEntry?.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text ?: return system.setClipEntry(clipEntry)
+        system.setClipEntry(ClipEntry(ClipData.newPlainText("text", SourceBlock.copied(text.toString()))))
+    }
+}
+
+internal fun buildSourceBlocks(text: String, language: String, dark: Boolean, columns: Float, wide: Float): List<SourceBlock> {
     val expanded = expandTabs(text)
     val attr = if (expanded.length > 40_000) AnnotatedString(expanded) else Highlighter.attributed(expanded, language, dark)
-    val rows = ArrayList<SourceRow>()
-    var number = 0
+    val blocks = ArrayList<SourceBlock>()
     val chars = attr.text
+    var number = 0
+    var rows = 0
+    var numbers = StringBuilder()
+    var body = AnnotatedString.Builder()
+    fun close(mark: Char? = null) {
+        if (rows == 0) return
+        mark?.let(body::append)
+        blocks.add(SourceBlock(blocks.size, rows, numbers.toString(), body.toAnnotatedString()))
+        rows = 0; numbers = StringBuilder(); body = AnnotatedString.Builder()
+    }
     fun emit(start: Int, end: Int) {
         number += 1
-        var first = true
         var s = start
         for (e in SourceWrap.breaks(chars, start, end, columns, wide)) {
-            rows.add(SourceRow(rows.size, if (first) number else null, attr.subSequence(s, e)))
-            first = false
+            if (rows > 0) { numbers.append('\n'); body.append('\n') }
+            if (s == start) numbers.append(number)
+            body.append(attr, s, e)
             s = e
+            val mark = if (e < end) SourceBlock.WRAP else SourceBlock.LINE
+            if (++rows == SourceBlock.ROWS) close(mark) else if (e < end) body.append(mark)
         }
     }
     var lineStart = 0
@@ -467,8 +570,9 @@ private fun buildSourceRows(text: String, language: String, dark: Boolean, colum
             lineStart = i + 1
         }
     }
-    if (lineStart < chars.length || rows.isEmpty()) emit(lineStart, chars.length)
-    return rows
+    if (lineStart < chars.length || number == 0) emit(lineStart, chars.length)
+    close()
+    return blocks
 }
 
 /** Where a source line breaks into rows `columns` code cells wide. */

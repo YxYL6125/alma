@@ -5,7 +5,22 @@
 
 package me.yetone.alma.chat
 
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.key
+import me.yetone.alma.artifacts.CodeSelection
+import me.yetone.alma.artifacts.DiffSides
+import me.yetone.alma.artifacts.codeItems
+import me.yetone.alma.artifacts.diffItems
+import me.yetone.alma.artifacts.rememberCode
+import me.yetone.alma.artifacts.rememberDiffLook
+import me.yetone.alma.artifacts.rememberDiffs
+import me.yetone.alma.artifacts.rememberRowLook
 import me.yetone.alma.personal.LocalPersonalChat
+import me.yetone.alma.personal.typingDotsLeave
+import me.yetone.alma.markdown.paragraphStyle
+import androidx.compose.ui.platform.LocalDensity
 import me.yetone.alma.personal.PersonalBubble
 import me.yetone.alma.personal.PersonalRoutineCard
 import me.yetone.alma.personal.PersonalRoutineReply
@@ -64,7 +79,6 @@ import me.yetone.alma.app.LocalApp
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -173,6 +187,7 @@ import me.yetone.alma.markdown.LocalMarkdownSelectable
 import me.yetone.alma.markdown.LocalWritingClock
 import me.yetone.alma.markdown.MarkdownText
 import me.yetone.alma.markdown.WritingClock
+import me.yetone.alma.support.L10n
 import me.yetone.alma.support.DevFlags
 import me.yetone.alma.support.Haptics
 import me.yetone.alma.support.JsonValue
@@ -231,6 +246,21 @@ private fun MessageBody(message: ChatMessage, isLast: Boolean, generating: Boole
         return
     } else if (message.metadata.isCompactionIndicator) {
         if (!compactionInlined) CompactionRow(message)
+        return
+    }
+    // A lead's report or an operation's words: Alma's, not the user's (RelayNote.kt).
+    val note = remember(message) { RelayNote.of(message) }
+    if (note != null) {
+        val thread = LocalThread.current
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = Theme.Spacing.gutter),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            RelayNoteRow(note)
+            thread?.segmentFold?.control(turnFold, foldDefaults())?.let {
+                TurnFoldButton(it, Modifier.align(Alignment.End))
+            }
+        }
     } else {
         when (message.role) {
             MessageRole.User -> UserRow(message, generating, turnFold, steerState)
@@ -559,7 +589,7 @@ private fun UserRow(message: ChatMessage, generating: Boolean, turnFold: List<Tu
                 VersionPager(message, locked = generating)
             }
             // The turn's fold-all button, under the message whose replies it folds.
-            thread?.segmentFold?.control(turnFold, defaultOpen = DevFlags.expandAll)?.let {
+            thread?.segmentFold?.control(turnFold, foldDefaults())?.let {
                 TurnFoldButton(it, Modifier.offset(x = 2.dp))
             }
         }
@@ -1120,7 +1150,7 @@ fun TurnFold.turns(messages: List<ChatMessage>, generating: Boolean): Map<String
                 // A room bot's thinking stays folded while it streams too (ActivitySegment foldedWhileLive).
                 val live = generating && i == messages.lastIndex && !m.isPostedWhole && BotAuthorMeta.from(m.metadata.raw["botAuthor"]) == null
                 for (g in foldedActivity(groupedParts(m))) {
-                    if (g is Group.Activity) segs.add(TurnFold.Segment(key(m.id, g.id), g.ps.any { it.state == "approval-requested" }, g.ps.size, live))
+                    if (g is Group.Activity) segs.add(TurnFold.Segment(key(m.id, g.id), g.ps.any { it.state == "approval-requested" }, g.ps.size, live, g.ps.all { it.kind == PartKind.Reasoning }))
                 }
             }
             MessageRole.System -> {}
@@ -1448,17 +1478,16 @@ internal fun LongReplyRow(text: String, message: ChatMessage, last: Boolean, per
 
 /**
  * What she has sent so far. Her words once finished; what she shows or
- * asks (images, widgets, a question); a step only when it waits on the
- * user's OK. The last group of a streaming turn is still being written.
+ * asks (images, widgets, a question). Never a step: one that waits on the
+ * user's OK asks over the composer. The last group of a streaming turn is
+ * still being written.
  */
 private fun sent(groups: List<Group>, streaming: Boolean): List<Group> {
     val out = mutableListOf<Group>()
     groups.forEachIndexed { i, g ->
         val writing = streaming && i == groups.size - 1
         when (g) {
-            is Group.Reasoning -> {}
-            is Group.Tools -> if (g.ps.any { it.state == "approval-requested" }) out.add(g)
-            is Group.Activity -> if (g.ps.any { it.state == "approval-requested" }) out.add(g)
+            is Group.Reasoning, is Group.Tools, is Group.Activity -> {}
             is Group.Text, is Group.Completion, is Group.Widget -> if (!writing) out.add(g)
             is Group.Image, is Group.File, is Group.Question -> out.add(g)
         }
@@ -1567,10 +1596,19 @@ private fun PersonalBody(
                 if (appear.value < 1f) Haptics.impact(TextPace.LANDED)
                 appear.animateTo(1f, Motion.snappy())
             }
+            val still = me.yetone.alma.design.LocalReduceMotion.current
+            // Her words take over the dots' bubble, which stands where they
+            // land: the glass is there from the first frame and only the
+            // dots and the letters change places. Coming up from nothing
+            // after the dots had gone, it blinked (Discord: fan).
+            val says = g is Group.Text || g is Group.Completion
+            // The speaker comes once the words are all there: beside words
+            // still being written it slid along with every one of them.
+            var written by remember { mutableStateOf(appear.value >= 1f) }
             Box(
                 (if (g.id == answer) Modifier.answerAnchor(message.id) else Modifier).graphicsLayer {
-                    val k = 0.94f + 0.06f * appear.value
-                    scaleX = k; scaleY = k; alpha = appear.value
+                    val k = if (still) 1f else 0.94f + 0.06f * appear.value
+                    scaleX = k; scaleY = k; alpha = if (says) 1f else appear.value
                     transformOrigin = TransformOrigin(0f, 1f)
                 },
             ) {
@@ -1589,14 +1627,18 @@ private fun PersonalBody(
                         onReply = { if (words != null) thread?.beginReply(message, words) },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        PersonalBubble(fill = g.id == lastText) {
+                        // Its first line's room is there before the first letter is:
+                        // a frame later, the bubble grew under the reader.
+                        val line = if (says) Modifier.heightIn(min = with(LocalDensity.current) { paragraphStyle.lineHeight.toDp() } - 3.dp) else Modifier
+                        PersonalBubble(fill = g.id == lastText, modifier = Modifier.typingDotsLeave { appear.value }) {
                             if (g.id == speakerAt && spoken != null) {
+                                val speaker by animateFloatAsState(if (written) 1f else 0f, tween(200, easing = Motion.enter), label = "speaker")
                                 Box(Modifier.widthIn(min = 64.dp)) {
-                                    Box(Modifier.padding(bottom = 18.dp)) { GroupView(message, g, streaming, isLast = false) }
-                                    SpeakButton(message.id, spoken, Modifier.align(Alignment.BottomEnd).offset(x = 8.dp, y = 6.dp))
+                                    Box(Modifier.padding(bottom = 18.dp).then(line)) { GroupView(message, g, streaming, isLast = false) { written = true } }
+                                    SpeakButton(message.id, spoken, Modifier.align(Alignment.BottomEnd).offset(x = 8.dp, y = 6.dp).graphicsLayer { alpha = speaker })
                                 }
                             } else {
-                                GroupView(message, g, streaming, isLast = false)
+                                Box(line) { GroupView(message, g, streaming, isLast = false) { written = true } }
                             }
                         }
                     }
@@ -1629,6 +1671,14 @@ fun PersonalLiveStepRow(messages: List<ChatMessage>, generating: Boolean, modifi
     }
 }
 
+/**
+ * Whether her reply being written has no bubble yet. Its row is there with
+ * nothing in it, and the list puts its gap on both sides of it: the dots
+ * then stood a gap too low, and the bubble came above where they had been.
+ */
+internal fun personalShowsNothing(message: ChatMessage): Boolean =
+    message.role == MessageRole.Assistant && message.metadata.voice == null && sent(groupedParts(message, null), streaming = true).isEmpty()
+
 /** "Thinking", for a turn with nothing of its own to show yet. */
 internal val personalThinkingStep = Part(index = -1, kind = PartKind.Reasoning, state = "streaming")
 
@@ -1655,7 +1705,7 @@ internal fun personalTailStep(messages: List<ChatMessage>, generating: Boolean):
  * she is in. The dots also while she writes: her words come once she has
  * finished them, and without the dots the chat stood empty until they did
  * (Discord: fan). None for what already shows as its own card (a question,
- * a widget, a step awaiting OK).
+ * a widget, a step awaiting OK, over the composer).
  */
 internal fun personalLiveStep(parts: List<Part>): Part? {
     val p = parts.lastOrNull {
@@ -1676,6 +1726,8 @@ private fun GroupView(
     streaming: Boolean,
     isLast: Boolean,
     fold: TurnFoldState? = null,
+    /** Told once the words are all on screen (PacedText.kt). */
+    onWritten: (() -> Unit)? = null,
 ) {
     when (group) {
         is Group.Text -> {
@@ -1689,6 +1741,7 @@ private fun GroupView(
                 val reply = if (LocalPersonalChat.current) null else message.id
                 val clock = remember { WritingClock() }
                 val paced = if (inRows(text)) text else rememberPacedText("${message.id}/${group.id}", text, live, reply = reply, watchedIn = message.id, clock = clock, onStep = LocalThread.current?.let { t -> { more: Boolean -> t.noteReveal(more) } })
+                if (onWritten != null && paced.length >= text.length) LaunchedEffect(Unit) { onWritten() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalLiveTranslatable provides true, LocalWritingClock provides clock.during(live || paced.length < text.length)) {
                     Box(Modifier.notesTextPress(text)) { MarkdownText(paced, live || paced.length < text.length) }
                 }
@@ -1707,10 +1760,11 @@ private fun GroupView(
                 duration = if (stamped.isEmpty()) message.metadata.reasoningDuration else stamped.sum(),
             )
         }
-        // The card that asks for the OK sits under the step that waits on it.
+        // What a chat waits on is over its composer (ComposerApprovals.kt). A
+        // subagent's page has none: there the card sits under the step.
         is Group.Tools -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ToolGroupRow(group.ps.map { it.withThread(message.threadId) })
-            ApprovalCards(group.ps)
+            if (LocalThread.current == null) ApprovalCards(group.ps)
         }
         is Group.Activity -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ActivitySegment(
@@ -1721,7 +1775,7 @@ private fun GroupView(
                 fold = fold?.let { it to TurnFold.key(message.id, group.id) },
                 foldedWhileLive = BotAuthorMeta.from(message.metadata.raw["botAuthor"]) != null,
             )
-            ApprovalCards(group.ps)
+            if (LocalThread.current == null) ApprovalCards(group.ps)
         }
         is Group.Widget -> WidgetView(group.p, group.html)
         is Group.Completion -> androidx.compose.runtime.CompositionLocalProvider(LocalLiveTranslatable provides true) {
@@ -1729,6 +1783,7 @@ private fun GroupView(
                 val live = streaming && group.p.state == "input-streaming"
                 val clock = remember { WritingClock() }
                 val paced = if (inRows(text)) text else rememberPacedText("${message.id}/${group.id}", text, live, watchedIn = message.id, clock = clock)
+                if (onWritten != null && paced.length >= text.length) LaunchedEffect(Unit) { onWritten() }
                 androidx.compose.runtime.CompositionLocalProvider(LocalWritingClock provides clock.during(live || paced.length < text.length)) {
                     Box(Modifier.notesTextPress(text)) { MarkdownText(paced, live || paced.length < text.length) }
                 }
@@ -2628,6 +2683,9 @@ private fun shellResult(part: Part): ShellResult? {
     )
 }
 
+/** A titled box of code in the tool sheet. */
+private class CodePart(val key: String, val title: String, val text: String, val error: Boolean = false)
+
 @Composable
 fun ToolDetailSheet(part: Part, onDismiss: () -> Unit) {
     val shell = shellResult(part)
@@ -2674,39 +2732,66 @@ fun ToolDetailSheet(part: Part, onDismiss: () -> Unit) {
         }
     }
 
+    // The code this sheet shows, as titled boxes in the order they stand in.
+    val sections = buildList {
+        if (changes == null) {
+            if (primaryInput != null) add(CodePart("in", primaryInput.first.replace("_", " ").split(" ").joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercase() } }, primaryInput.second))
+            else if (!input.isNull && input.obj == null) add(CodePart("in", "Input", input.string ?: input.prettyText))
+        }
+        if (shell != null) {
+            add(CodePart("out", "Output", shell.stdout))
+            add(CodePart("err", "Errors", shell.stderr, error = true))
+        } else add(CodePart("out", "Output", outputText))
+    }.filter { it.text.isNotEmpty() }
+    val changesTitle = if (part.toolName == "Write") "Content" else "Changes"
+    val headline = label.`object`.takeIf { it.isNotEmpty() && it != primaryInput?.second?.trim() }
+
     IosSheet(onDismiss, rememberSheetState(skipPartiallyExpanded = false), twoDetents = true, background = Theme.Surface.background) {
         NavBar(
             title = { NavTitle(label.verb) },
             trailing = { NavTextButton("Done") { onDismiss() } },
         )
-        SelectionContainer {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(Theme.Spacing.gutter).iosBottomSafeArea(),
-                verticalArrangement = Arrangement.spacedBy(18.dp),
-            ) {
+        val sides = remember(changes) { changes.orEmpty().map { DiffSides(it.old, it.new, it.start) } }
+        val diffs = rememberDiffs(input["file_path"]?.string ?: input["path"]?.string ?: "", sides)
+        val diffScrolls = remember(sides.size) { sides.map { ScrollState(0) } }
+        val diffLook = rememberDiffLook()
+        val code = sections.map { key(it.key) { rememberCode(it.text) to rememberScrollState() } }
+        val codeLook = rememberRowLook(IosFont.code)
+        val red = Theme.Text.destructive
+        // Everything the sheet says, a paragraph each: what "Select all" copies.
+        val all = {
+            buildList {
+                headline?.let { add(it) }
+                part.errorText?.let { add(it) }
+                if (sides.isNotEmpty()) add(L10n.tr(changesTitle) + "\n" + sides.joinToString("\n\n") { it.text() })
+                val texts = sections.map { it.key to L10n.tr(it.title) + "\n" + it.text }
+                texts.filter { it.first == "in" }.forEach { add(it.second) }
+                if (secondaryInputs.isNotEmpty()) add(secondaryInputs.joinToString("\n") { (k, v) -> "$k: $v" })
+                texts.filter { it.first != "in" }.forEach { add(it.second) }
+            }.joinToString("\n\n")
+        }
+        // A list, its code a few lines to an item: a file written whole, or a
+        // command's long output, was laid out to its end before the sheet could move.
+        CodeSelection(all, Modifier.weight(1f, fill = false)) {
+            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(Theme.Spacing.gutter)) {
                 // The row's reading ("Show working tree status…") leads the
                 // sheet unless it is literally the primary input shown below.
-                if (label.`object`.isNotEmpty() && label.`object` != primaryInput?.second?.trim()) {
-                    T(label.`object`, if (label.mono) IosFont.body.monospaced else IosFont.body.medium, Sys.label)
+                if (headline != null) item("headline") {
+                    T(headline, if (label.mono) IosFont.body.monospaced else IosFont.body.medium, Sys.label, Modifier.padding(bottom = 18.dp))
                 }
-                ToolStatusLine(part, shell)
-                part.errorText?.let { T(it, IosFont.callout, Theme.Text.destructive) }
-                if (changes != null) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        T(if (part.toolName == "Write") "Content" else "Changes", IosFont.caption.semibold, Sys.secondaryLabel)
-                        val path = input["file_path"]?.string ?: input["path"]?.string ?: ""
-                        changes.forEach { ch ->
-                            val rows = remember(ch) { me.yetone.alma.artifacts.LineDiff.rows(me.yetone.alma.artifacts.LineDiff.diff(ch.old, ch.new)) }
-                            me.yetone.alma.artifacts.DiffView(rows, path, ch.old, ch.new, firstLine = ch.start)
-                        }
-                    }
-                } else if (primaryInput != null) {
-                    CodeSection(primaryInput.first.replace("_", " ").split(" ").joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercase() } }, primaryInput.second)
-                } else if (!input.isNull && input.obj == null) {
-                    CodeSection("Input", input.string ?: input.prettyText)
+                item("status") { ToolStatusLine(part, shell) }
+                part.errorText?.let { item("error") { T(it, IosFont.callout, Theme.Text.destructive, Modifier.padding(top = 18.dp)) } }
+                if (diffs.isNotEmpty()) {
+                    item("changes") { T(changesTitle, IosFont.caption.semibold, Sys.secondaryLabel, Modifier.padding(top = 18.dp)) }
+                    diffs.forEachIndexed { i, diff -> diffItems("change-$i", diff, diffLook, diffScrolls[i], top = 6.dp) }
                 }
-                if (secondaryInputs.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                fun box(i: Int) = codeItems(
+                    sections[i].key, sections[i].title, code[i].first.value, codeLook, code[i].second,
+                    top = 18.dp, tint = if (sections[i].error) red else null,
+                )
+                sections.indices.filter { sections[it].key == "in" }.forEach { box(it) }
+                if (secondaryInputs.isNotEmpty()) item("inputs") {
+                    Column(Modifier.padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         secondaryInputs.forEach { (k, v) ->
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 ToolArgKey(k)
@@ -2715,15 +2800,11 @@ fun ToolDetailSheet(part: Part, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                if (shell != null) {
-                    if (shell.stdout.isNotEmpty()) CodeSection("Output", shell.stdout)
-                    if (shell.stderr.isNotEmpty()) CodeSection("Errors", shell.stderr, tint = Theme.Text.destructive)
-                    if (shell.stdout.isEmpty() && shell.stderr.isEmpty() && part.state == "output-available") {
-                        T("No output", IosFont.callout, Sys.tertiaryLabel)
-                    }
-                } else {
-                    CodeSection("Output", outputText)
+                sections.indices.filter { sections[it].key != "in" }.forEach { box(it) }
+                if (shell != null && shell.stdout.isEmpty() && shell.stderr.isEmpty() && part.state == "output-available") {
+                    item("none") { T("No output", IosFont.callout, Sys.tertiaryLabel, Modifier.padding(top = 18.dp)) }
                 }
+                item("bottom") { Spacer(Modifier.iosBottomSafeArea()) }
             }
         }
     }
@@ -2798,55 +2879,6 @@ private fun ToolStatusLine(part: Part, sh: ShellResult?) {
             }
         }
     }
-}
-
-/**
- * One row per line, long lines continued on further rows. A single text
- * holding a long output grew past what the renderer will draw and the box
- * came up empty (same failure as `SourceView`).
- */
-private fun codeRows(text: String): List<String> {
-    val wrap = 160
-    val body = if (text.length > 40_000) text.take(40_000) + "\n…" else text
-    val rows = mutableListOf<String>()
-    for (line in body.split("\n")) {
-        var rest = line
-        do {
-            val piece = rest.take(wrap)
-            rows.add(piece.ifEmpty { " " })
-            rest = rest.drop(piece.length)
-        } while (rest.isNotEmpty())
-    }
-    return rows
-}
-
-@Composable
-private fun CodeSection(title: String, text: String, tint: Color? = null) {
-    if (text.isEmpty()) return
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        T(title, IosFont.caption.semibold, Sys.secondaryLabel)
-        val rows = remember(text) { codeRows(text) }
-        Box(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(Theme.Radius.code))
-                .background(Theme.Surface.code)
-                .horizontalScroll(rememberScrollState()),
-        ) {
-            Column(Modifier.padding(12.dp)) {
-                val color = tint ?: Sys.label
-                rows.forEach { row ->
-                    // Its addresses open (CodeUrl), in the output's colour.
-                    val linked = remember(row) { me.yetone.alma.markdown.CodeUrl.linked(row) }
-                    androidx.compose.material3.Text(linked, color = color, style = IosFont.code, maxLines = 1, overflow = TextOverflow.Clip, softWrap = false)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun T(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, maxLines: Int, overflow: TextOverflow, softWrap: Boolean) {
-    androidx.compose.material3.Text(text, color = color, style = style, maxLines = maxLines, overflow = overflow, softWrap = softWrap)
 }
 
 // MARK: - Shimmer

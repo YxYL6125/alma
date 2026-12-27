@@ -8,11 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 )
 
 // Client talks to the Alma REST API (electron/server.ts). There is no auth;
@@ -24,6 +25,10 @@ type Client struct {
 	// tunnel), so a path it names is not on this computer's disk. Its
 	// big reads are revalidated (revalidate.go).
 	Remote bool
+
+	// repo is the repository inside a workspace its git calls are for
+	// (InRepo), "" for the workspace folder.
+	repo string
 
 	reval *revalidateCache // shared by copies of the Client (y1.go)
 }
@@ -41,7 +46,7 @@ type Error struct {
 
 // loopbackAPI is a URL a server writes for itself: its own /api/ route on
 // localhost, whatever port it runs on.
-var loopbackAPI = regexp.MustCompile(`(?i)^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(/api/.*)$`)
+var loopbackAPI = lazyre.New(`(?i)^https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(/api/.*)$`)
 
 // Own is the address of u for this client. A remote server names its own
 // files (an uploaded image, a gallery-cache file) as http://localhost:port/api/…,
@@ -86,6 +91,7 @@ func (c *Client) doReq(ctx context.Context, method, path string, body, out any, 
 	if c == nil {
 		return fmt.Errorf("alma api: not connected (%s %s)", method, path)
 	}
+	path = c.inRepoPath(path)
 	var rd io.Reader
 	ctype := "application/json"
 	if rb, ok := body.(rawBody); ok {

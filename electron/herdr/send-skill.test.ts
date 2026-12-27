@@ -6,6 +6,7 @@ import {
     agentSkillDirs,
     agentSkillsOff,
     agentSkillsOn,
+    agySkillDirs,
     autoResumeUsageLimitOn,
     herdrEnabledOn,
     installManagedSkill,
@@ -105,6 +106,36 @@ describe('send skill', () => {
         }
     });
 
+    it("keeps Alma's swarm out of agy's own skills folders", () => {
+        const { h, claude } = linked();
+        const pi = path.join(h, '.pi', 'agent', 'skills', 'alma-swarm', 'SKILL.md');
+        const skill = (...sub: string[]) => path.join(h, '.gemini', ...sub, 'SKILL.md');
+        const files = { copied: skill('skills', 'alma-swarm'), renamed: skill('antigravity-cli', 'skills', 'swarm'), own: skill('config', 'skills', 'swarm') };
+        for (const f of Object.values(files)) fs.mkdirSync(path.dirname(f), { recursive: true });
+        fs.writeFileSync(files.copied, text);
+        fs.writeFileSync(files.renamed, text);
+        fs.writeFileSync(files.own, "the user's swarm\n");
+        const dirs = [...agentSkillDirs(h, {}), ...agySkillDirs(h)];
+        expect(installManagedSkill('alma-swarm', text, dirs)).toEqual([claude, pi]);
+        expect([files.copied, files.renamed, files.own].map(f => fs.existsSync(f))).toEqual([false, false, true]);
+        installSendSkill(dirs);
+        expect(fs.existsSync(path.join(h, '.gemini', 'skills', SEND_SKILL_NAME))).toBe(false);
+    });
+
+    it("keeps Alma's swarm out of Claude Code's folder when agy's is a link to it", () => {
+        const { h, claude } = linked();
+        const pi = path.join(h, '.pi', 'agent', 'skills', 'alma-swarm', 'SKILL.md');
+        const claudeSkills = path.join(h, '.claude', 'skills');
+        fs.mkdirSync(claudeSkills);
+        fs.mkdirSync(path.join(h, '.gemini'));
+        fs.symlinkSync(claudeSkills, path.join(h, '.gemini', 'skills'));
+        const dirs = [...agentSkillDirs(h, {}), ...agySkillDirs(h)];
+        expect(installManagedSkill('alma-swarm', text, dirs)).toEqual([pi]);
+        expect(fs.existsSync(claude)).toBe(false);
+        installSendSkill(dirs);
+        expect(fs.existsSync(path.join(claudeSkills, SEND_SKILL_NAME, 'SKILL.md'))).toBe(true);
+    });
+
     it("leaves a link of the user's own into ~/.agents/skills alone", () => {
         const { h, agentsSwarm, claude } = linked();
         fs.mkdirSync(path.dirname(agentsSwarm), { recursive: true });
@@ -125,6 +156,47 @@ describe('send skill', () => {
         installManagedSkill('alma-swarm', text, dirs);
         expect(fs.existsSync(path.join(agentsSkills, 'alma-swarm'))).toBe(false);
         expect(fs.readFileSync(claude, 'utf8')).toBe(text);
+    });
+
+    it('goes once to the agents that read ~/.agents/skills beside their own folder (Discord: cheng)', () => {
+        const h = home();
+        const agents = ['.claude', '.codex', '.agents', path.join('.pi', 'agent'), path.join('.omp', 'agent')];
+        for (const d of agents) fs.mkdirSync(path.join(h, d), { recursive: true });
+        const at = (d: string, name = SEND_SKILL_NAME) => path.join(h, d, 'skills', name, 'SKILL.md');
+        const put = (f: string, body: string) => {
+            fs.mkdirSync(path.dirname(f), { recursive: true });
+            fs.writeFileSync(f, body);
+        };
+        const dirs = agentSkillDirs(h, {});
+        for (const d of agents.slice(3)) put(at(d), `old\n${MARKER}\n`);
+        put(at('.codex'), 'mine\n');
+        expect(installSendSkill(dirs)).toEqual([at('.agents'), at('.claude')]);
+        for (const d of agents.slice(3)) expect(fs.existsSync(path.dirname(at(d)))).toBe(false);
+        expect(fs.readFileSync(at('.codex'), 'utf8')).toBe('mine\n');
+        expect(installSendSkill(dirs)).toEqual([]);
+        // The swarm stays out of ~/.agents/skills, so each has its own.
+        expect(installManagedSkill('alma-swarm', text, dirs)).toHaveLength(4);
+    });
+
+    it('keeps the one copy of folders linked to each other', () => {
+        for (const [target, link] of [
+            ['.agents/skills', '.pi/agent/skills'],
+            ['.pi/agent/skills', '.agents/skills'],
+            [`.pi/agent/skills/${SEND_SKILL_NAME}`, `.agents/skills/${SEND_SKILL_NAME}`],
+            ['.pi/agent/skills', '.claude/skills'],
+        ]) {
+            const { h } = linked();
+            fs.mkdirSync(path.join(h, target), { recursive: true });
+            fs.mkdirSync(path.dirname(path.join(h, link)), { recursive: true });
+            fs.symlinkSync(path.join(h, target), path.join(h, link));
+            const dirs = agentSkillDirs(h, {});
+            for (let i = 0; i < 2; i++) {
+                installSendSkill(dirs);
+                for (const d of ['.claude', '.agents']) {
+                    expect(fs.readFileSync(path.join(h, d, 'skills', SEND_SKILL_NAME, 'SKILL.md'), 'utf8')).toBe(SEND_SKILL);
+                }
+            }
+        }
     });
 
     it('is written, kept up to date, and left alone once the user changed it', () => {

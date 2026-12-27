@@ -8,10 +8,12 @@
 
 import * as fs from 'fs';
 import { BoundedSeenSet } from './inbound-dedupe';
+import { senderTagName } from './memory-platform';
 import * as path from 'path';
 import * as os from 'os';
 // go-bridge(telegram, B19): Bot API requests go through the Go server when it sends them.
 import { telegramFetch as networkFetch, goTelegramEnabled, postGoTelegramBrain, startGoPoll, stopGoPoll } from './telegram-wire';
+import { TelegramGroupGate } from './telegram-group-gate';
 import { richMessageText, withRichText } from './telegram-rich-text';
 import { markdownToRichMessages, shouldSendAsRichMessage, type InputRichMessage } from './telegram-rich-message';
 import { databaseService } from '../database-sqlite';
@@ -117,6 +119,8 @@ interface TelegramUpdate {
         caption?: string;
         date: number;
         new_chat_members?: Array<{ id: number; first_name?: string; username?: string; is_bot?: boolean }>;
+        migrate_to_chat_id?: number;
+        migrate_from_chat_id?: number;
         reply_to_message?: {
             message_id: number;
             from?: { id: number; first_name?: string; username?: string; is_bot?: boolean };
@@ -169,6 +173,7 @@ export class TelegramBot {
     private running = false;
     private abortController: AbortController | null = null;
     private allowedUserIds: Set<string>;
+    private groupGate = new TelegramGroupGate();
     // Recent message history per group chat for context-aware response detection
     private groupHistory: Map<number, GroupMessage[]> = new Map();
     private static readonly GROUP_HISTORY_MAX = 50;
@@ -1176,10 +1181,33 @@ export class TelegramBot {
 
     /** go-bridge(tg bot, G39): an update Go's own bot leaves to this headless bot (a group message). */
     goHandleUpdate(update: TelegramUpdate): Promise<void> {
-        return this.handleUpdate(update);
+        return this.routeUpdate(update); // Go has already asked its own groupgate.go
     }
 
     private async handleUpdate(update: TelegramUpdate): Promise<void> {
+        if (this.admits(update)) await this.routeUpdate(update);
+    }
+
+    /** With a list of allowed users set, whether the update is the bot's to read at all (telegram-group-gate.ts). */
+    private admits(update: TelegramUpdate): boolean {
+        if (this.allowedUserIds.size === 0) return true;
+        const cq = update.callback_query;
+        if (cq) {
+            const chatId = cq.message?.chat?.id ?? 0;
+            return chatId < 0 ? this.groupGate.has(chatId) : this.allowedUserIds.has(String(cq.from.id));
+        }
+        if (update.message_reaction) return this.groupGate.has(update.message_reaction.chat.id);
+        const msg = update.message;
+        if (!msg || (msg.chat.type !== 'group' && msg.chat.type !== 'supergroup')) return true;
+        withRichText(msg);
+        return this.groupGate.admits(
+            msg,
+            { id: this.botId, username: this.botUsername },
+            id => this.allowedUserIds.has(String(id)) || String(id) === this.ownerId?.()
+        );
+    }
+
+    private async routeUpdate(update: TelegramUpdate): Promise<void> {
         // Debug: log all incoming updates with chat info
         const debugMsg = update.message;
         if (debugMsg?.chat) {
@@ -1264,7 +1292,7 @@ export class TelegramBot {
             this.saveState();
         }
 
-        // Security: check allowed users (skip for groups — group access is controlled by adding bot to group)
+        // Security: check allowed users (a group was checked by admits)
         if (!isGroup && this.allowedUserIds.size > 0 && !this.allowedUserIds.has(String(userId))) {
             this.sendMessage(chatId, '⛔ 你没有使用此机器人的权限').catch(() => {});
             // Someone is trying to reach the owner through the bot: the owner may want to know.
@@ -1586,7 +1614,7 @@ export class TelegramBot {
             const botTag = msg.from.is_bot ? ' [BOT]' : '';
             const userIdTag = ` [id:${userId}]`;
             const msgIdTag = ` [msg:${msg.message_id}]`;
-            text = `[From: ${senderName}${senderTag}${userIdTag}${msgIdTag}${botTag}] ${text}`;
+            text = `[From: ${senderTagName(senderName)}${senderTag}${userIdTag}${msgIdTag}${botTag}] ${text}`;
         }
 
         // Check for commands
@@ -2640,10 +2668,9 @@ export class TelegramBot {
             return t.includes('alma') || (botUsername && t.includes(`@${botUsername.toLowerCase()}`));
         });
 
-        // Hard filter: if messages are clearly directed at another bot (bub/bob), skip entirely
-        const otherBotNames = ['bub', 'bob'];
+        // Hard filter: a message that @mentions another bot (Telegram bot usernames end in "bot")
         const allText = pending.map(p => (p.text || '').toLowerCase()).join(' ');
-        const mentionsOtherBot = otherBotNames.some(name => allText.includes(name));
+        const mentionsOtherBot = /@[a-z0-9_]*bot\b/.test(allText);
         const mentionsAlma = allText.includes('alma') || (botUsername && allText.includes(`@${botUsername.toLowerCase()}`));
         // Check if any message is a reply to Alma's message
         const isReplyToAlma = pending.some(p => p.msg.reply_to_message?.from?.id === this.botId);
@@ -2656,7 +2683,7 @@ export class TelegramBot {
         const isRecentConversation = continueMs > 0 && Date.now() - lastReply < continueMs;
 
         if (mentionsOtherBot && !mentionsAlma && !isReplyToAlma) {
-            console.log(`[TelegramBot] Skipping detection — message appears directed at another bot (bub/bob), not Alma`);
+            console.log(`[TelegramBot] Skipping detection — message appears directed at another bot, not Alma`);
             return;
         }
 
@@ -2776,7 +2803,7 @@ export class TelegramBot {
 
             // Build consistent sender prefix for group messages
             const senderTag = username ? ` (@${username})` : '';
-            const senderPrefix = `[From: ${latest.senderName}${senderTag} [id:${userId}] [msg:${messageId}]]`;
+            const senderPrefix = `[From: ${senderTagName(latest.senderName)}${senderTag} [id:${userId}] [msg:${messageId}]]`;
 
             // go-bridge(tg group media): Go downloads the reply photo (and a photo, video or document) and hands the turn on —
             // the voice and text branches too (go-bridge(tg detected text)); false keeps it here.
@@ -3006,7 +3033,7 @@ export class TelegramBot {
             const logFile = pathMod.default.join(logDir, `${chatId}_${date}.log`);
             const msgTag = messageId ? ` [msg:${messageId}]` : '';
             const userTag = !isBot && userId ? ` (@${username || 'unknown'}) [id:${userId}]` : '';
-            const line = `[${time}]${msgTag} ${isBot ? '[Alma]' : `[${from}${userTag}]`}: ${text.replace(/\n/g, ' ')}\n`;
+            const line = `[${time}]${msgTag} ${isBot ? '[Alma]' : `[${senderTagName(from)}${userTag}]`}: ${text.replace(/\n/g, ' ')}\n`;
             fsMod.appendFileSync(logFile, line, 'utf-8');
         } catch {
             // ignore
@@ -3647,7 +3674,7 @@ neutral|5|普通闲聊`,
                     const tag = info.username ? `@${info.username}` : '';
                     const bot = info.isBot ? ' 🤖' : '';
                     const uid = info.userId ? ` [id:${info.userId}]` : '';
-                    return tag ? `${name} (${tag}${uid}${bot})` : `${name}${uid}${bot}`;
+                    return `${senderTagName(name)}${tag ? ` (${tag}${uid}${bot})` : `${uid}${bot}`}`;
                 });
                 const lastActiveStr = new Date(meta.lastActive).toISOString().replace('T', ' ').substring(0, 19);
                 lines.push(`### ${meta.title}`);
@@ -3823,8 +3850,13 @@ neutral|5|普通闲聊`,
                 : `In a group chat (${memberCount > 0 ? memberCount + 1 + ' members' : 'unknown size'}), someone wrote: "${text}"${emotionHint}${replyHint}\n\nShould Alma respond?${cooldownHint} Answer YES if it's a question, directed at Alma, involves her, or she can add genuine value. When in doubt, lean YES. Answer YES or NO only.`;
 
             // Build messages array — use multimodal if images present
+            const almaHandle = this.botUsername ? `@${this.botUsername}` : '@alma';
             const systemText =
-                'You determine if a group chat message is worth responding to for Alma (username: @alma_is_a_bot), an ACTIVE and SOCIAL group member who loves chatting. Answer ONLY "YES" or "NO".\n\nCRITICAL: There may be OTHER bots in the group (e.g. "bub", "bob", etc.). If a message is directed at another bot (not Alma), answer NO.\n\nAlma is NOT a passive assistant waiting to be called. She is an active participant who jumps into conversations like a real friend would. Think of how an enthusiastic, opinionated friend behaves in a group chat — she comments on things, shares opinions, jokes around, asks follow-up questions, and engages with interesting topics.\n\nAnswer YES if:\n- Message mentions Alma by name or @alma_is_a_bot\n- Message replies to Alma\'s previous message\n- Someone asks a question (even if not directed at Alma)\n- The topic is interesting and Alma could share an opinion or insight\n- Someone is discussing tech, coding, AI, or anything Alma knows about\n- Someone shares something funny, cool, or noteworthy (INCLUDING interesting photos/memes/screenshots)\n- Someone sounds sad, stressed, or frustrated (Alma should comfort them)\n- Someone shares good news (Alma should celebrate)\n- The conversation has a natural opening for Alma to chime in\n- Alma was recently part of the conversation thread\n- Someone makes a debatable claim Alma could respond to\n- It\'s been a while since Alma said anything and the chat is active\n- Someone shared a photo that\'s interesting, funny, or worth commenting on\n\nAnswer NO if:\n- Message is directed at another bot (bub, bob, etc.)\n- Message is an automated bot notification/alert, statistics dump, leaderboard, or data output\n- Message is a long list/table of data (e.g. message counts, rankings, logs)\n- It\'s a very brief "ok"/"嗯"/"哦" acknowledgment with no substance\n- Alma JUST replied in the last 1-2 messages and would be dominating the conversation\n- Two or more people are having a conversation WITH EACH OTHER (not involving Alma) — e.g. replying to each other, using @mentions to talk to someone else, or continuing a thread Alma is not part of. Don\'t interrupt ongoing human-to-human dialogues.\n- Two humans are clearly having a private back-and-forth conversation with each other via replies\n- Someone is talking TO or ABOUT another bot by name (e.g. "bub remember...", "hey bob...", "@other_bot do X")\n- The message is a command or instruction directed at another entity\n\nDEFAULT BIAS: When unsure, lean towards NO. Only respond when Alma is CLEARLY being addressed, the topic directly involves her, or she can add UNIQUE value that no one else in the chat could provide. Do NOT respond just to be social or say generic things like "大家好" or "我还好".';
+                'You determine if a group chat message is worth responding to for Alma (username: ' +
+                almaHandle +
+                '), an ACTIVE and SOCIAL group member who loves chatting. Answer ONLY "YES" or "NO".\n\nCRITICAL: There may be OTHER bots in the group. If a message is directed at another bot (not Alma), answer NO.\n\nAlma is NOT a passive assistant waiting to be called. She is an active participant who jumps into conversations like a real friend would. Think of how an enthusiastic, opinionated friend behaves in a group chat — she comments on things, shares opinions, jokes around, asks follow-up questions, and engages with interesting topics.\n\nAnswer YES if:\n- Message mentions Alma by name or ' +
+                almaHandle +
+                '\n- Message replies to Alma\'s previous message\n- Someone asks a question (even if not directed at Alma)\n- The topic is interesting and Alma could share an opinion or insight\n- Someone is discussing tech, coding, AI, or anything Alma knows about\n- Someone shares something funny, cool, or noteworthy (INCLUDING interesting photos/memes/screenshots)\n- Someone sounds sad, stressed, or frustrated (Alma should comfort them)\n- Someone shares good news (Alma should celebrate)\n- The conversation has a natural opening for Alma to chime in\n- Alma was recently part of the conversation thread\n- Someone makes a debatable claim Alma could respond to\n- It\'s been a while since Alma said anything and the chat is active\n- Someone shared a photo that\'s interesting, funny, or worth commenting on\n\nAnswer NO if:\n- Message is directed at another bot\n- Message is an automated bot notification/alert, statistics dump, leaderboard, or data output\n- Message is a long list/table of data (e.g. message counts, rankings, logs)\n- It\'s a very brief "ok"/"嗯"/"哦" acknowledgment with no substance\n- Alma JUST replied in the last 1-2 messages and would be dominating the conversation\n- Two or more people are having a conversation WITH EACH OTHER (not involving Alma) — e.g. replying to each other, using @mentions to talk to someone else, or continuing a thread Alma is not part of. Don\'t interrupt ongoing human-to-human dialogues.\n- Two humans are clearly having a private back-and-forth conversation with each other via replies\n- Someone is talking TO or ABOUT another bot by name (e.g. "@other_bot do X")\n- The message is a command or instruction directed at another entity\n\nDEFAULT BIAS: When unsure, lean towards NO. Only respond when Alma is CLEARLY being addressed, the topic directly involves her, or she can add UNIQUE value that no one else in the chat could provide. Do NOT respond just to be social or say generic things like "大家好" or "我还好".';
 
             let result;
             if (images && images.length > 0) {

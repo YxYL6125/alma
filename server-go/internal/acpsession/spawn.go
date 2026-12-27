@@ -65,6 +65,20 @@ type ModelAgent struct{ Provider *acp.Provider }
 // Model is the provider's language model (created on first use).
 func (a *ModelAgent) Model() *acp.Model { return a.Provider.Call() }
 
+// An unopened agent is reusable; a transport that has finished closing is not.
+func (a *ModelAgent) disconnected() bool {
+	if model := a.Provider.Model(); model != nil {
+		if connection := model.Connection(); connection != nil {
+			select {
+			case <-connection.Done():
+				return true
+			default:
+			}
+		}
+	}
+	return false
+}
+
 // Pid implements Agent.
 func (a *ModelAgent) Pid() int {
 	if m := a.Provider.Model(); m != nil {

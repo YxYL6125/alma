@@ -409,6 +409,27 @@ describe('acp-session-model', () => {
             expect(state.fast).toBe('off');
         });
 
+        // codex-acp 2.16 renamed the option's values: off, fast and, for some models, ultrafast.
+        it('knows the off/fast/ultrafast select too', async () => {
+            const speeds = (currentValue: string): AcpConfigOption[] => [
+                { id: 'fast-mode', name: 'Speed', category: 'speed', type: 'select', currentValue, options: [{ value: 'off' }, { value: 'fast' }, { value: 'ultrafast' }] },
+            ];
+            const setSessionConfigOption = vi.fn(async ({ value }: { sessionId: string; configId: string; value: string }) => ({ configOptions: speeds(value) }));
+            const model: AcpLanguageModelLike = {
+                sessionId: 's1',
+                sessionResponse: { sessionId: 's1', configOptions: speeds('off') },
+                currentModelId: null,
+                connection: { setSessionConfigOption },
+            };
+            expect(acpSupportsFast(model.sessionResponse)).toBe(true);
+            await applyAcpSessionFast(model, true);
+            expect(setSessionConfigOption).toHaveBeenLastCalledWith({ sessionId: 's1', configId: 'fast-mode', value: 'fast' });
+            await applyAcpSessionFast(model, false);
+            expect(setSessionConfigOption).toHaveBeenLastCalledWith({ sessionId: 's1', configId: 'fast-mode', value: 'off' });
+            await syncAcpSessionFast(model, true, true);
+            expect(setSessionConfigOption).toHaveBeenLastCalledWith({ sessionId: 's1', configId: 'fast-mode', value: 'ultrafast' });
+        });
+
         it('re-applies the model, the effort, then Fast to a session the provider opens later', async () => {
             const { model, setSessionConfigOption } = fakeCodexModel();
             await model.startSession!();
@@ -474,10 +495,10 @@ describe('acp-session-model', () => {
 
             const caps = await probeAcpModelCapabilities(model);
             expect(setSessionConfigOption).toHaveBeenCalledTimes(3);
-            expect(caps.get('gemini-4-neon')).toEqual({ effortValues: ['low', 'medium', 'high', 'xhigh'], fast: false });
-            expect(caps.get('gemini-4-hydrogen')).toEqual({ effortValues: ['low', 'medium', 'high', 'xhigh'], fast: true });
-            expect(caps.get('gemini-4-carbon')).toEqual({ effortValues: ['low', 'medium', 'high'], fast: false });
-            expect(caps.get('gemini-pro-orchestrator')).toEqual({ effortValues: [], fast: false });
+            expect(caps.get('gemini-4-neon')).toEqual({ effortValues: ['low', 'medium', 'high', 'xhigh'], fast: false, ultrafast: false });
+            expect(caps.get('gemini-4-hydrogen')).toEqual({ effortValues: ['low', 'medium', 'high', 'xhigh'], fast: true, ultrafast: false });
+            expect(caps.get('gemini-4-carbon')).toEqual({ effortValues: ['low', 'medium', 'high'], fast: false, ultrafast: false });
+            expect(caps.get('gemini-pro-orchestrator')).toEqual({ effortValues: [], fast: false, ultrafast: false });
         });
 
         it('stops probing cleanly on method-not-found (-32601) without failing discovery', async () => {
@@ -497,7 +518,7 @@ describe('acp-session-model', () => {
             };
             const caps = await probeAcpModelCapabilities(model);
             expect(setSessionConfigOption).toHaveBeenCalledTimes(1);
-            expect(caps.get('a')).toEqual({ effortValues: ['low', 'high'], fast: false });
+            expect(caps.get('a')).toEqual({ effortValues: ['low', 'high'], fast: false, ultrafast: false });
             expect(caps.has('b')).toBe(false);
         });
     });

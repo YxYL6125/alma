@@ -89,6 +89,10 @@ type Service struct {
 	// lane): its frames stop after OnBroadcast (hidden.go). It is asked for
 	// every frame, so it must not query; nil = none is hidden.
 	HiddenThread func(threadID string) bool
+	// UnlistedThread reports a chat the clients open but do not list (one
+	// beside a coding agent's session): its row is kept from them
+	// (hidden.go). Asked for every row broadcast; nil = none is.
+	UnlistedThread func(threadID string) bool
 	// OnTurnEnd is the turn-end fan-out (goal, recipes, crystal, brief) of
 	// a turn Go's hub announced while Node was idle, behind Node's gate in
 	// applyThreadSyncSideEffects: thread_generating isGenerating false, not
@@ -188,6 +192,12 @@ type Service struct {
 	LocalHub      func() bool
 	Demand        func(reason string)
 	LiveSubagents func() []string
+
+	// LiveRooms is the bot rooms whose members are at work. They think in
+	// threads of their own, so a room has no turn in the registry and a
+	// snapshot has to be told of it (room_snapshot.go).
+	LiveRooms func() []string
+
 	// upEver: the bridge has connected (the hub is Node's from then).
 	upEver atomic.Bool
 	// localMu orders Go's own fan-out with a client's snapshot and join.
@@ -487,7 +497,14 @@ func (s *Service) onUpstream(msg []byte) bool {
 		if s.OnBroadcast != nil {
 			s.OnBroadcast(msg)
 		}
-		return s.hiddenFrame(msg) // true: it goes no further (hidden.go)
+		if s.hiddenFrame(msg) {
+			return true // it goes no further (hidden.go)
+		}
+		if typ, id := rowFrame(msg); s.unlisted(typ, id) {
+			s.sendUnlisted(typ, id)
+			return true
+		}
+		return false
 	}
 	var env envelope
 	if err := json.Unmarshal(msg, &env); err != nil {
@@ -596,7 +613,7 @@ func (s *Service) onUpstream(msg []byte) bool {
 		}
 		if !st.joined {
 			// B27: the client's first frame, its generating_snapshot, from Go's registry.
-			st.c.Send(s.shownSnapshot(s.snapshotFrame(env.ClientID, env.Payload)))
+			st.c.Send(s.shownSnapshot(s.withLiveRooms(s.snapshotFrame(env.ClientID, env.Payload))))
 		} else {
 			st.c.Send([]byte(env.Payload))
 		}

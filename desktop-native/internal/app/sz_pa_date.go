@@ -37,7 +37,7 @@ type szPaDateSt struct {
 var szPaDates = map[*string]*szPaDateSt{}
 
 // szPaCalIcon is Chromium's calendar-picker-indicator glyph.
-var szPaCalIcon = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="15" height="16" viewBox="0 0 15 16"><path fill="currentColor" d="M4 0h1v2h5V0h1v2h2.5A1.5 1.5 0 0 1 15 3.5v11a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 0 14.5v-11A1.5 1.5 0 0 1 1.5 2H4zM1 6v8.5a.5.5 0 0 0 .5.5h12a.5.5 0 0 0 .5-.5V6zm0-1h13V3.5a.5.5 0 0 0-.5-.5h-12a.5.5 0 0 0-.5.5zm2 3h2v2H3zm3.5 0h2v2h-2zM10 8h2v2h-2zm-7 3.5h2v2H3zm3.5 0h2v2h-2z"/></svg>`))
+var szPaCalIcon = svgLit(`<svg xmlns="http://www.w3.org/2000/svg" width="15" height="16" viewBox="0 0 15 16"><path fill="currentColor" d="M4 0h1v2h5V0h1v2h2.5A1.5 1.5 0 0 1 15 3.5v11a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 0 14.5v-11A1.5 1.5 0 0 1 1.5 2H4zM1 6v8.5a.5.5 0 0 0 .5.5h12a.5.5 0 0 0 .5-.5V6zm0-1h13V3.5a.5.5 0 0 0-.5-.5h-12a.5.5 0 0 0-.5.5zm2 3h2v2H3zm3.5 0h2v2h-2zM10 8h2v2h-2zm-7 3.5h2v2H3zm3.5 0h2v2h-2z"/></svg>`)
 
 var szPaCalUp = lucide(`<path d="m18 15-6-6-6 6"/>`)
 var szPaCalDown = lucide(`<path d="m6 9 6 6 6-6"/>`)
@@ -45,7 +45,7 @@ var szPaCalDown = lucide(`<path d="m6 9 6 6 6-6"/>`)
 // szPaDateOrder is the segment order: 0 month, 1 day, 2 year.
 func szPaDateOrder() [3]int {
 	switch i18n.Language() {
-	case "ja", "zh":
+	case "ja", "zh", "ko":
 		return [3]int{2, 0, 1}
 	}
 	return [3]int{0, 1, 2}
@@ -373,7 +373,7 @@ func szPaCalendar(c *ui.Context, p *theme.Palette, panel ui.Element, st *szPaDat
 			for i := range 7 {
 				d := (fw + i) % 7
 				lab := [7]string{"Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"}[d]
-				if l := i18n.Language(); l == "ja" || l == "zh" {
+				if l := i18n.Language(); l == "ja" || l == "zh" || l == "ko" {
 					lab = sxWeekdayNarrow(d)
 				}
 				ui.Text(c, lab).FontSize(11).FontWeight(600).LineHeight(2).TextColor(muted).Width(cell).TextAlign(ui.Center)

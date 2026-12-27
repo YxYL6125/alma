@@ -1,8 +1,8 @@
 package app
 
 import (
-	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -205,6 +205,14 @@ func (a *App) cvTitleCenter(c *ui.Context, p *theme.Palette) {
 								MaxLines(1).Ellipsis("…").TextAlign(ui.Center).Grow(1)
 							return
 						}
+						if bot := a.botTitled(t.ID); bot != nil {
+							ui.Row(c.Key("cv-collapsed-bot")).Grow(1).MinWidth(0).Justify(ui.Center).AlignItems(ui.Center).Gap(6).Children(func() {
+								botTitleFace(c, p, bot, 18, "collapsed")
+								a.gwcRedact(ui.Text(c, bot.Name).FontSize(textSm).LineHeight(lhSm).FontWeight(500).TextColor(p.Foreground).
+									MaxLines(1).Ellipsis("…").Shrink(1).MinWidth(0), p.Foreground, gwcCenter)
+							})
+							return
+						}
 						tt := ui.Text(c, m1TitleText(c, t.ID, title)).FontSize(textSm).LineHeight(lhSm).FontWeight(500).TextColor(p.Foreground).
 							MaxLines(1).Ellipsis("…").TextAlign(ui.Center).Grow(1)
 						m1TitleDecorate(c, p, tt, t.ID, title, true, true) // m1_title.go: .thread-title-thinking, the caret
@@ -245,21 +253,26 @@ func (a *App) cvMetaLook() cvMetaLook {
 func (l cvMetaLook) button(b ui.Element, p *theme.Palette, words bool) ui.Color {
 	fg := z6rCrumbFg(p.MutedForeground, 0.8) // z6: #fff under retro
 	if l.strip {
-		b.Height(tbToolW).Radius(radiusMd).Justify(ui.Center)
-		if words {
-			b.Padding(0, 6)
-		} else {
-			b.Width(tbToolW)
-		}
-		if b.Hovered() {
-			b.Background(p.Muted.Alpha(0.7))
-		}
-		b.Transition(colorFade(hoverDuration))
+		l.box(b, p, words)
 	}
 	if b.Hovered() {
 		fg = p.Foreground
 	}
 	return fadeColor(b, fgKey{}, fg, hoverDuration)
+}
+
+// box gives b a tool's box, padded when it holds words, and its hover fill.
+func (l cvMetaLook) box(b ui.Element, p *theme.Palette, words bool) {
+	b.Height(tbToolW).Radius(radiusMd).Justify(ui.Center)
+	if words {
+		b.Padding(0, 6)
+	} else {
+		b.Width(tbToolW)
+	}
+	if b.Hovered() {
+		b.Background(p.Muted.Alpha(0.7))
+	}
+	b.Transition(colorFade(hoverDuration))
 }
 
 // cvMetaCount is the messages the meta counts.
@@ -281,8 +294,12 @@ func cvMetaCountText(n int) string {
 	if n == 1 {
 		unit = i18n.T("chat.messageOne", "message")
 	}
-	return fmt.Sprintf("%d %s", n, unit)
+	return i18n.Counted(strconv.Itoa(n), unit)
 }
+
+// cvMetaCountPad is the room between the marks and the count in the title
+// strip, as wide as a dot's.
+const cvMetaCountPad = 3
 
 // cvMetaCountW is the room the count takes in the title strip's meta,
 // with the dot after it.
@@ -290,7 +307,7 @@ func (a *App) cvMetaCountW(c *ui.Context, ts *threadState) float32 {
 	l := a.cvMetaLook()
 	w, _ := c.MeasureText(0, ui.Span{Text: cvMetaCountText(cvMetaCount(ts)), Size: l.fs})
 	d, _ := c.MeasureText(0, ui.Span{Text: "·", Size: l.fs})
-	return w + d + 2*3 + 2*tbToolGap
+	return cvMetaCountPad + w + d + 2*3 + 2*tbToolGap
 }
 
 // cvMeta is ThreadMetaSummary: incognito eye, message count, workspace
@@ -329,8 +346,11 @@ func (a *App) cvMeta(c *ui.Context, p *theme.Palette, incognito bool, ts *thread
 		}
 		sep := !a.cv.metaLean // a dot goes before the next part
 		if sep {
-			ui.Text(c, cvMetaCountText(n)).FontSize(l.fs).LineHeight(l.lh).
+			count := ui.Text(c, cvMetaCountText(n)).FontSize(l.fs).LineHeight(l.lh).
 				TextColor(p.MutedForeground).Shrink(0)
+			if l.strip {
+				count.Margin(0, 0, 0, cvMetaCountPad)
+			}
 		}
 		if ws == nil {
 			return

@@ -90,6 +90,26 @@ func DecodeBitmap(data []byte) (*Bitmap, error) {
 	return &Bitmap{img: s, w: s.W, h: s.H, decode: func() (*scene.Image, error) { return decodeImage(data) }}, nil
 }
 
+// DecodeBitmapWithin is DecodeBitmap for a picture only shown small: halved
+// while both its sides stay at least side pixels, so that a 512-pixel icon
+// shown at 16 points holds the pixels of a 128-pixel one. Shown at up to
+// side/2 pixels it looks as DecodeBitmap's does, to the pixel: that draws
+// from the same halvings, and keeps the larger ones for nothing. (alma patch)
+func DecodeBitmapWithin(data []byte, side int) (*Bitmap, error) {
+	decode := func() (*scene.Image, error) {
+		s, err := decodeImage(data)
+		for err == nil && side > 0 && min(s.W, s.H) >= 2*side {
+			s = halve(s)
+		}
+		return s, err
+	}
+	s, err := decode()
+	if err != nil {
+		return nil, err
+	}
+	return &Bitmap{img: s, w: s.W, h: s.H, decode: decode}, nil
+}
+
 // decodeImage decodes the bytes to a premultiplied RGBA bitmap, upright
 // as a JPEG's EXIF orientation says.
 func decodeImage(data []byte) (*scene.Image, error) {
@@ -102,6 +122,21 @@ func decodeImage(data []byte) (*scene.Image, error) {
 		s = orient(s, o)
 	}
 	return s, nil
+}
+
+// DecodeUpright is image.Decode for a picture that is edited or sent on: a
+// JPEG photo comes back the way it is to show, as its EXIF orientation says,
+// for an encoder writes the pixels and leaves the orientation behind.
+func DecodeUpright(data []byte) (image.Image, string, error) {
+	img, format, err := image.Decode(bytes.NewReader(data))
+	if err != nil {
+		return nil, "", err
+	}
+	if o := exifOrientation(data); o > 1 {
+		s := orient(scene.NewImage(img), o)
+		return &image.RGBA{Pix: s.Pix, Stride: 4 * s.W, Rect: image.Rect(0, 0, s.W, s.H)}, format, nil
+	}
+	return img, format, nil
 }
 
 // Update shows img in place of the bitmap's picture, for one that changes

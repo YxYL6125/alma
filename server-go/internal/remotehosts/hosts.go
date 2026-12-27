@@ -6,12 +6,12 @@ import (
 	"log"
 	"math"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/yetone/alma/server-go/internal/dbrow"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/router"
 )
 
@@ -49,7 +49,7 @@ var table = &dbrow.Table{Name: "remote_hosts", Cols: []dbrow.Col{
 
 // loneSurrogate matches a \uD800-\uDFFF escape: JSON.parse keeps a lone
 // surrogate that Go's decoder would replace, so such bodies stay Node's.
-var loneSurrogate = regexp.MustCompile(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
+var loneSurrogate = lazyre.New(`(?i)\\u[d][89a-f][0-9a-f]{2}`)
 
 func (s *Service) register(r *router.Registry) {
 	r.Handle(http.MethodGet, "/api/remote-hosts", Group, false, s.list)
@@ -150,6 +150,10 @@ func (s *Service) create(w http.ResponseWriter, r *http.Request, raw []byte, ove
 	target := jsonx.TrimJS(ts)
 	if target == "" {
 		httpx.Error(w, r, http.StatusBadRequest, "sshTarget is required (an ~/.ssh/config alias or user@host)")
+		return nil
+	}
+	if isSSHFlag(target) {
+		httpx.Error(w, r, http.StatusBadRequest, badSSHTarget)
 		return nil
 	}
 

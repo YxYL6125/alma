@@ -22,6 +22,9 @@ type PaneTranscript struct {
 	Path, Format, SessionID string
 	Code                    string
 	Detail                  *herdrtranscript.CodexSessionMiss
+	// Packed: Path is a rollout Codex has packed. It is read with
+	// PackedLines, or Unpacked first.
+	Packed bool
 }
 
 // Reader is the transcript to read, nil for an error. The OpenCode and
@@ -65,6 +68,8 @@ type PaneTranscriptsOptions struct {
 	ClaudeDirs func() []string
 	// CodexHomes overrides CodexHomes(home, ...) when set.
 	CodexHomes func() []string
+	// CodexUnpackedDir overrides herdrtranscript.CodexUnpackedDir() when set.
+	CodexUnpackedDir string
 	// Remote copies: RemoteTranscript is core.remoteTranscript (nil: Core's).
 	RemoteTranscript func(address, agent, sessionID string) (file, home string, err error)
 }
@@ -298,7 +303,10 @@ func (t *PaneTranscripts) ForSession(agent, session, cwd string) PaneTranscript 
 		} else {
 			homes = herdrtranscript.CodexHomes(home, home, t.o.Getenv("CODEX_HOME"), herdrtranscript.SeenCodexHomes())
 		}
-		return found(herdrtranscript.FindCodexTranscript(session, homes), herdrtranscript.Codex)
+		file, packed := herdrtranscript.FindCodexRecord(session, homes)
+		f := found(file, herdrtranscript.Codex)
+		f.Packed = packed
+		return f
 	case "claude":
 		envDir := t.o.Getenv("CLAUDE_CONFIG_DIR")
 		file := herdrtranscript.FindClaudeTranscript(session, cwd, home, nil, envDir)
@@ -309,6 +317,20 @@ func (t *PaneTranscripts) ForSession(agent, session, cwd string) PaneTranscript 
 	default:
 		return PaneTranscript{Code: "unsupported_agent"}
 	}
+}
+
+// Unpacked is f with a file that can be read from any place in it.
+func (t *PaneTranscripts) Unpacked(f PaneTranscript) (PaneTranscript, error) {
+	if !f.Packed {
+		return f, nil
+	}
+	dir := t.o.CodexUnpackedDir
+	if dir == "" {
+		dir = herdrtranscript.CodexUnpackedDir()
+	}
+	file, err := herdrtranscript.UnpackCodex(f.Path, dir)
+	f.Path, f.Packed = file, false
+	return f, err
 }
 
 // remoteFor is remoteTranscriptFor: the copy Prepare made.

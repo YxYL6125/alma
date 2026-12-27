@@ -249,6 +249,8 @@
         "configDescription": "AIプロバイダーアクセス情報を設定します。すべてのデータはローカルに安全に保存されます。"
     },
     "chat": {
+        "noModel": "利用できるモデルがありません",
+        "openSettings": "設定を開く",
         "goalStrip": {
             "goalActive": "進行中の目標",
             "goalPaused": "一時停止中の目標",
@@ -333,17 +335,22 @@
             "canRun": "コマンドを実行可",
             "broughtBack": "サイドチャットを持ち帰りました",
             "broughtBackDesc": "メインのスレッドには次のメッセージと一緒に渡されます。",
+            "broughtBackAgent": "次のメッセージと一緒に {{agent}} に渡されます。",
             "refLabel": "サイドチャット: {{question}}",
             "noNesting": "サイドチャットから別のサイドチャットは開けません。",
             "askSelection": "サイドチャットで聞く",
             "needsMessage": "最初のメッセージの後にサイドチャットを開けます。",
-            "commandDescription": "このスレッドの文脈のまま、別に質問します",
+            "commandDescription": "このチャットの文脈のまま、別に質問します",
             "emptySubtitle": "メインの会話を妨げずに、ここで続けて質問できます",
+            "emptySubtitleAgent": "{{agent}} の作業を止めずに、このセッションについて質問できます",
             "inputPlaceholder": "サイドチャットで質問…",
             "newChat": "新しいサイドチャット",
             "selectedSnippets": "{{count}} 件の選択テキスト",
             "selectedSnippetsPlural": "{{count}} 件の選択テキスト",
-            "clearSnippets": "選択テキストをクリア"
+            "clearSnippets": "選択テキストをクリア",
+            "history": "以前のサイドチャット",
+            "closeChat": "サイドチャットを閉じる",
+            "deleteChat": "サイドチャットを削除"
         },
         "stash": {
             "title": "一時保存",
@@ -375,6 +382,7 @@
             "cancelQuote": "引用を外す",
             "notePlaceholder": "この部分への返信…"
         },
+        "responseInterrupted": "応答が中断されました。上の内容は不完全な可能性があります。続けるにはメッセージを送信してください。",
         "workedFor": "作業時間 {{duration}}",
         "backgroundAgentsRunning": "バックグラウンドで {{count}} 個のエージェントが実行中 · 完了後に自動で続行",
         "title": "チャット",
@@ -394,6 +402,8 @@
         "redirectPlaceholder": "または、代わりにどうするか伝える…",
         "typing": "メッセージを入力...",
         "askAnything": "何でも聞いてください — @ でファイル、/ でコマンド",
+        "expandComposer": "入力欄を広げる",
+        "collapseComposer": "入力欄を元に戻す",
         "moreOptions": "その他のオプション",
         "scheduledSend": {
             "menu": "予約送信…",
@@ -432,12 +442,14 @@
         "compose": "作成",
         "aiAvatarLabel": "A",
         "aiThinking": "考え中...",
+        "waitContext": "コンテキスト約 {{tokens}} トークン",
         "retry": {
             "upstreamError": "上流エラー",
             "statusCountdown": "上流エラー ({{code}}) · {{seconds}}秒後に再試行 ({{attempt}}/{{max}})…",
             "statusRetrying": "上流エラー ({{code}}) · 再試行中 ({{attempt}}/{{max}})…",
             "reasonCountdown": "{{reason}} · {{seconds}}秒後に再試行 ({{attempt}}/{{max}})…",
-            "reasonRetrying": "{{reason}} · 再試行中 ({{attempt}}/{{max}})…"
+            "reasonRetrying": "{{reason}} · 再試行中 ({{attempt}}/{{max}})…",
+            "switching": "{{reason}} · {{model}} に切り替え中…"
         },
         "followBottom": "下に向かう",
         "followLiveReply": "リアルタイム返信を追う",
@@ -510,6 +522,7 @@
             "resumeHint": "この中断地点から新しい実行をやり直します。",
             "resumeFailed": "中断されたタスクの再開に失敗しました",
             "noOutput": "出力なし",
+            "noOutputYet": "まだ出力はありません",
             "statusCompletedNoOutput": "タスクは完了しました（テキスト出力なし）",
             "statusFailedNoDetail": "タスクは失敗しました（エラー詳細なし）",
             "statusNotFound": "タスクが見つかりません（クリーンアップされた可能性があります）",
@@ -1004,6 +1017,10 @@
         "description": "拡張思考をサポートするモデルの推論強度を調整します。",
         "fast": "Fast",
         "fastDesc": "約 1.5 倍速く、利用枠の消費も速くなります。サブエージェントにも適用。",
+        "speed": "速度",
+        "standard": "標準",
+        "ultrafast": "Ultrafast",
+        "ultrafastDesc": "最速。急ぎの作業向けです。",
         "effortDesc": {
             "off": "拡張思考を無効にする",
             "low": "最小限の推論で高速応答",
@@ -1305,6 +1322,7 @@
             "herdrNewWorkspaces": "選んだ方が動いていないときは、もう一方を使います"
         },
         "language": "言語",
+        "languageSystem": "システムに従う",
         "theme": "テーマ",
         "save": "保存",
         "cancel": "キャンセル",
@@ -1485,6 +1503,9 @@
             "embeddingMissingDesc": "記憶は保存され、言葉で検索されます。埋め込みモデルかローカルモデルを選ぶと、意味でも検索できます。",
             "embeddingFailed": "記憶の埋め込みモデルが応答しませんでした",
             "embeddingFailedDesc": "今は言葉で記憶を検索しています。プロバイダーが提供するモデルかローカルモデルを選んでください。",
+            "extractFailed": "記憶を抽出できませんでした",
+            "extractStoodIn": "記憶のツールモデルが使えないため、{{model}} を使いました",
+            "extractFailedReason": "{{model}}：{{error}}",
             "setUp": "設定する",
             "localModels": "ローカルモデル",
             "downloadingModel": "モデルをダウンロード中…",
@@ -1592,7 +1613,7 @@
                 },
                 "progressArchived": "アーカイブ済み: {{exact}} 完全 · {{expired}} 期限切れ · {{similarity}} 近似 · {{llm}} LLM",
                 "dedupAcrossUserIds": "ユーザーネームスペース横断の重複削除",
-                "dedupAcrossUserIdsDesc": "オンの場合、異なるチャンネルブリッジ（Slack、Discord など）からの同一メモリは 1 件に統合されます。各ネームスペースで独立したコピーが必要な共有マルチユーザー環境ではオフにしてください。",
+                "dedupAcrossUserIdsDesc": "オンの場合、チャンネル（Telegram、Discord など）で覚えた内容は、あなたに同じメモリがすでにあれば重複して残しません。同じ人の複数アカウントも 1 件だけ残します。別々の人のメモリはそれぞれ残ります。",
                 "exportSnapshot": "メモリスナップショットをエクスポート",
                 "exporting": "エクスポート中…",
                 "exportFailed": "エクスポート失敗",
@@ -1666,6 +1687,23 @@
             "syncSidebarHost": "Alma と Herdr でコンピュータ切替を同期",
             "codingAgents": "コーディングエージェント",
             "installAgent": "インストール",
+            "updateAgent": "更新",
+            "updateAgents": "すべて更新",
+            "agentQueued": "待機中",
+            "agentUpdating": "更新中",
+            "agentAccounts": "エージェントのアカウント",
+            "addAccount": "アカウントを追加…",
+            "addAccountTitle": "アカウントを追加",
+            "renameAccount": "アカウント名を変更",
+            "removeAccount": "アカウントを削除",
+            "removeAccountTitle": "「{{name}}」を削除しますか？",
+            "removeAccountDescription": "フォルダはこのパソコンに残り、ログインとチャットもそのままです。",
+            "accountSignsIn": "最初のチャットでログイン",
+            "accountNamePlaceholder": "仕事",
+            "accountsFound": "このパソコンでログイン済み",
+            "accountDir": "フォルダ",
+            "accountTaken": "このフォルダは別のアカウントのものです。",
+            "accountFolder": "このフォルダは使えません。このアカウント専用のフォルダのフルパスを入力してください。",
             "herdrEnabled": "Herdr を使う",
             "use": {
                 "title": "使用",
@@ -1709,6 +1747,7 @@
             "configureProviders": "プロバイダーを設定",
             "autoDetected": "自動",
             "autoDetectedDesc": "このモデルは、設定済みのプロバイダーに基づいて自動的に選択されました。別のモデルを手動で選択することもできます。",
+            "automatic": "自動で選ぶ",
             "recommended": "推奨",
             "notConfigured": "ツールモデルが設定されていません",
             "notConfiguredDesc": "より良いスレッドタイトルとメモリー管理のためにツールモデルを設定してください。",
@@ -1764,7 +1803,22 @@
         },
         "channels": {
             "title": "チャンネル",
-            "showInChatList": "チャンネルの会話をチャット一覧に表示"
+            "showInChatList": "チャンネルの会話をチャット一覧に表示",
+            "plugin": {
+                "off": "接続しているプラグインが動作していません",
+                "empty": "このアカウントにメッセージを送ると、チャットがここに表示され、許可できます",
+                "waiting": "許可待ち",
+                "private": "個人チャット",
+                "group": "グループ",
+                "mine": "これは自分",
+                "mineHint": "ボットはここで自分のメモリとワークスペースを使います。他の人とのチャットではオフのままにしてください",
+                "allow": "許可",
+                "onMention": "メンションされたら返信",
+                "always": "すべてのメッセージに返信",
+                "tools": "ここでボットにツールの使用を許可",
+                "toolsHint": "オンにすると、このチャットに書き込む人は誰でも、このコンピューターでコマンドの実行やファイルの読み取りをさせられます",
+                "noBot": "このボットは削除されました。別のボットを選んでください"
+            }
         },
         "providers": {
             "title": "プロバイダー",
@@ -1884,6 +1938,11 @@
                 "none": "スキルなし",
                 "noneDesc": "デフォルトでスキルを無効化（純粋な会話モード）"
             },
+            "agentFollowUpBehavior": {
+                "title": "エージェントの作業中に Enter",
+                "agent": "エージェントに渡す",
+                "stop": "止めてから送信"
+            },
             "followUpBehavior": {
                 "title": "フォローアップメッセージ",
                 "queue": "キューに追加",
@@ -1915,7 +1974,7 @@
                 "add": "ボタンを追加"
             },
             "hashlineEditLabel": "Hashline 編集モード（実験的）",
-            "autoCollapseReasoning": "推論プロセスを自動で折りたたむ",
+            "autoCollapseReasoning": "思考プロセスを折りたたむ",
             "listUnpickedSkills": {
                 "title": "選ばれなかったスキルを名前で一覧表示",
                 "desc": "自動選択で漏れたスキルを AI が読み込めるようにします"
@@ -1924,6 +1983,11 @@
                 "title": "ツールとスキルの自動選択を待つ時間",
                 "desc": "これを過ぎると、選択を待たずに返信を始めます",
                 "seconds": "%s 秒"
+            },
+            "fallbackModels": {
+                "title": "予備のモデル",
+                "desc": "モデルが応答できないとき、ここの次のモデルが引き継ぎます",
+                "add": "モデルを追加"
             },
             "skillModel": {
                 "title": "スキルモデル",
@@ -1977,14 +2041,10 @@
             "largeWindowCorners": "大きな角丸ウィンドウ（26px）",
             "showEditDiffPreview": "編集Diffプレビューを表示",
             "showEditDiffPreviewDesc": "Edit/Writeツール呼び出しを構文ハイライト付きの完全なdiffとして表示します。低スペック環境ではオフにすると軽量なサマリー表示になります。",
-            "toolCardDefaultExpand": "ツールカードのデフォルト展開",
-            "toolCardDefaultExpandDesc": "生成中のツールカードのデフォルト展開動作を制御します。「なし」にするとSubAgentカードも折りたたまれます。",
+            "toolCardDefaultExpand": "ツール呼び出し",
             "toolCardExpandAuto": "自動",
-            "toolCardExpandAutoDesc": "Edit/Write/Bashのみ展開",
-            "toolCardExpandAlways": "常に",
-            "toolCardExpandAlwaysDesc": "すべて展開",
-            "toolCardExpandNever": "なし",
-            "toolCardExpandNeverDesc": "すべて折りたたみ",
+            "toolCardExpandAlways": "展開",
+            "toolCardExpandNever": "折りたたむ",
             "haptics": "トラックパッド触覚フィードバック",
             "hapticsDesc": "会話タイムラインのレールを掃くとき、目盛りを越えるたびにトラックパッドが振動します（Force Touch トラックパッドのみ）。",
             "hapticsEnabled": "触覚フィードバックを有効にする",
@@ -2102,7 +2162,7 @@
             "caCertPathDesc": "TLS 検査プロキシ（Zscaler など）を使う企業ネットワーク向けの PEM バンドル。システムのルート証明書に追加され、すべての外部接続に適用されます。空の場合は SSL_CERT_FILE / REQUESTS_CA_BUNDLE 環境変数を参照します。",
             "remoteRoutes": "リモートコンピューター",
             "remoteRoutesLan": "ローカルネットワーク",
-            "remoteRoutesTailnet": "Tailscale",
+            "remoteRoutesTailnet": "Tailscale / VPN",
             "remoteRoutesRelay": "暗号化リレー"
         },
         "webSearch": {
@@ -2146,9 +2206,9 @@
             "relayConnection": "リレー接続",
             "deviceName": "デバイス名",
             "deviceNameHint": "スマートフォンや他のデバイスでこのコンピュータが表示される名前です。空欄にするとシステムの名前を使います。",
-            "tailnetAddress": "Tailscale アドレス",
+            "tailnetAddress": "仮想 LAN アドレス",
             "tailnetAddressPlaceholder": "例: 100.101.7.3",
-            "tailnetAddressHint": "Tailscale が Loon や Surge などのプロキシアプリ内で動いていて、Alma が見つけられないときだけ入力します。",
+            "tailnetAddressHint": "Tailscale、EasyTier、ZeroTier、WireGuard でのこのコンピュータのアドレスです。通常は Alma が自動で見つけます。Tailscale が Loon や Surge の中で動いている場合など、見つからないときだけ入力してください。",
             "deviceNameSave": "保存",
             "deviceNameSaved": "保存しました",
             "officialRelayHint": "Alma リレー（{{host}}）を使用します。",
@@ -2156,7 +2216,7 @@
             "selfHostedToggle": "セルフホストのリレーを使う",
             "useOfficialRelay": "Alma のリレーに戻す",
             "useThisRelay": "このリレーを使う",
-            "selfHostedHint": "自分のリレー（Docker または Cloudflare Workers）を HTTPS 越しにデプロイし、そのアドレスを入力してください。ペアリング済みのスマホはこのデスクトップのリレーに従います。切り替え後は再ペアリングが必要です。リレーに登録キーを設定している場合は、下のトークン欄に貼り付けてください。",
+            "selfHostedHint": "自分のリレー（Docker または Cloudflare Workers）を HTTPS 越しにデプロイし、そのアドレスを入力してください。ペアリング済みのスマホはこのデスクトップのリレーに従います。切り替え後は再ペアリングが必要です。リレーに登録キーを設定している場合は、下に入力してください。",
             "selfHostedGuide": "デプロイガイド",
             "selfHostedTitle": "セルフホストリレー",
             "selfHostedCardDesc": "独自のリレーサーバーを構築して、低遅延・完全管理で運用できます。",
@@ -2246,8 +2306,16 @@
                 "hintSlowAnswer": "リレー自体の応答に {{ms}} かかります。サーバーの CPU やメモリ、前段のプロキシを確認してください。",
                 "hintOld": "リレーのバージョンは {{version}} です。1.5 以降はこのコンピュータのネットワークが一瞬切れてもスマートフォンは切断されません。リレーを更新してください。",
                 "hintSlowTunnel": "このコンピュータからリレーまでの往復に {{ms}} かかります。上の接続時間より大幅に長い場合、リレーの回線が埋まっています（多くは帯域不足）。",
-                "hintBandwidth": "どの区間も高速に応答しています。画像やリモートデスクトップがまだ遅い場合は、リレーの帯域が原因の可能性が高いです。従量課金でピークの高い回線にすると改善します。"
-            }
+                "hintBandwidth": "どの区間も高速に応答しています。画像やリモートデスクトップがまだ遅い場合は、リレーの帯域が原因の可能性が高いです。従量課金でピークの高い回線にすると改善します。",
+                "push": "スマホへの通知",
+                "pushMissing": "このリレーにはプッシュ用のキーがないため、スマホに通知を送れません。公式の Alma アプリへの通知は Alma のリレー経由でのみ届きます。",
+                "turn": "TURN（リモート画面）",
+                "turnMissing": "このリレーには TURN が設定されていません。スマホとこのコンピュータが直接つながらないネットワークでは、リモート画面に接続できないことがあります。",
+                "ready": "利用可能",
+                "notSetUp": "未設定",
+                "failed": "失敗"
+            },
+            "removeKey": "削除"
         },
         "permissions": {
             "title": "権限",
@@ -2587,7 +2655,7 @@
             },
             "sideChat": {
                 "label": "サイドチャット",
-                "description": "開いているスレッドの文脈のまま、隣のペインで別に質問します"
+                "description": "開いているチャットの文脈のまま、隣のペインで別に質問します"
             },
             "runAction": {
                 "label": "アクションを実行",
@@ -3633,7 +3701,7 @@
             "accessControl": "アクセス制御",
             "accessControlDescription": "Alma が応答できるサーバー/チャンネルを制限します。空欄で全許可。",
             "allowedServerIds": "許可するサーバー ID",
-            "allowedServerIdsDescription": "これらのサーバーでのみ応答します。サーバーを右クリック → サーバー ID をコピー。",
+            "allowedServerIdsDescription": "これらのサーバーと、そのメンバーからのダイレクトメッセージにのみ応答します。サーバーを右クリック → サーバー ID をコピー。",
             "serverIdPlaceholder": "サーバー ID（例：123456789）",
             "add": "追加",
             "allowedChannelIds": "許可するチャンネル ID",
@@ -3678,7 +3746,7 @@
             "testing": "テスト中...",
             "sendTestMessage": "テストメッセージを送信",
             "allowedUserIds": "許可するユーザー ID",
-            "allowedUserIdsDescription": "これらのユーザーのみボットを利用できます。空欄で全員許可。先にボットへメッセージを送り、検出をクリックすると自動発見します。",
+            "allowedUserIdsDescription": "これらのユーザーのみボットを利用できます。空欄で全員許可。グループでは、このうちの誰かがボットを招待するか @ で呼ぶと、以後そのグループの全員が話しかけられます。先にボットへメッセージを送り、検出をクリックすると自動発見します。",
             "userIdPlaceholder": "Telegram ユーザー ID",
             "add": "追加",
             "detecting": "検出中...",
@@ -3980,6 +4048,19 @@
         "git": {
             "title": "Git",
             "commitMessageLanguage": "コミットメッセージの言語",
+            "defaultRemote": "Git のデフォルトリモート",
+            "defaultRemoteDesc": "空欄の場合や指定したリモートがない場合は、Alma が自動で選びます。",
+            "defaultBaseBranch": "デフォルトのベースブランチ",
+            "defaultBaseBranchDesc": "プロジェクトの設定が優先されます。現在チェックアウトしている状態を使うには HEAD と入力します。",
+            "branchPrefix": "ブランチ名の接頭辞",
+            "branchPrefixDesc": "Alma が自動生成するブランチ名にのみ付けます。",
+            "pushAfterCommit": "コミット後に自動プッシュ",
+            "pushAfterCommitDesc": "デスクトップ版または Web 版の Git パネルでコミットすると、現在のブランチを自動でプッシュします。強制プッシュはしません。",
+            "commitInstructions": "コミットメッセージの生成指示",
+            "commitInstructionsDesc": "AI がコミットメッセージを生成するときの追加指示です。4,000 文字まで入力できます。",
+            "instructionsTooLong": "未保存です。指示を 4,000 文字以内にしてください。",
+            "invalidName": "未保存です。100 バイト以内の有効な Git 名を入力してください。",
+            "invalidPrefix": "未保存です。ブランチ名に使える接頭辞を 99 バイト以内で入力してください。",
             "poweredByAlma": "Powered by Alma バッジ",
             "poweredByAlmaDesc": "Alma が書く PR の説明、Issue、ドキュメントの末尾に小さなバッジを付けます",
             "leadFixCI": "CI の失敗はスレッドに直させる",
@@ -4035,6 +4116,8 @@
             "heading": "パーソナルボット",
             "intro": "各ボットには独自の SOUL.md の人格、独立したメモリ、1 対 1 の DM スレッドがあり、コラボルームやグループチャットに参加できます。",
             "badgeDefault": "（デフォルト）",
+            "unanswered": "Alma のサーバーがボットとルームのリクエストに応答していません。Alma を再起動し、直らない場合は最新版を入れ直してください。",
+            "tryAgain": "再試行",
             "badgeDisabled": "[無効]",
             "spentBudget": "使用額 {{spent}} / {{budget}}",
             "groupCount_one": "{{count}} 件のグループ",
@@ -4076,6 +4159,8 @@
             "saveProfile": "プロフィールを保存",
             "soulPlaceholder": "このボットの人格、役割、得意分野、境界を定義…",
             "saveSoul": "SOUL.md を保存",
+            "userTitle": "会話の相手（USER.md）",
+            "userPlaceholder": "相手の名前、呼び方…空ならあなたのプロフィールを使います。",
             "groupMode": {
                 "on_mention": "@メンション時",
                 "active": "アクティブ（すべてのメッセージ）",
@@ -4112,6 +4197,7 @@
             "msgCreated": "ボット「{{name}}」を作成しました",
             "msgSavedProfile": "ボットのプロフィールを保存しました",
             "msgSavedSoul": "SOUL.md を保存しました",
+            "msgSavedUser": "USER.md を保存しました",
             "msgDeleted": "ボットを削除しました",
             "msgProposalApproved": "提案を承認しました",
             "msgProposalDismissed": "提案を却下しました",
@@ -4122,6 +4208,8 @@
             "avatar": "アバター",
             "avatarFace": "ジオメトリ",
             "avatarEmoji": "絵文字",
+            "avatarPicture": "画像",
+            "pictureUnreadable": "この画像は読み込めません。PNG、JPEG、WebP、GIF を使ってください。",
             "shape": "形",
             "expression": "表情",
             "colorLabel": "カラー",
@@ -4202,7 +4290,10 @@
             "connect": "接続",
             "moreProviders": "その他のプロバイダー",
             "failed": "接続できませんでした: {{error}}",
-            "noModels": "このプロバイダーで利用できるモデルが見つかりませんでした。"
+            "noModels": "このプロバイダーで利用できるモデルが見つかりませんでした。",
+            "noEnabledTitle": "有効なモデルがありません",
+            "noEnabledBody": "チャットを始めるには、設定で少なくとも 1 つのモデルを有効にしてください。",
+            "enableModels": "設定でモデルを有効にする"
         },
         "heroTitle": "今日は何から始めますか？",
         "heroSubtitle": "思いつき、書きかけ、貼り付け — あとはAlmaにお任せください。",
@@ -4424,6 +4515,11 @@
             "banner": "アーカイブ済み",
             "unarchive": "アーカイブを解除",
             "shelf": "アーカイブ済み"
+        },
+        "quota": {
+            "title": "利用枠の残り",
+            "pin": "サイドバーに表示",
+            "unpin": "サイドバーに表示しない"
         },
         "background": {
             "shelf": "バックグラウンド",
@@ -5144,6 +5240,7 @@
             "saving": "保存中…"
         },
         "autoWorktreeBaseBranch": "ベースブランチ",
+        "autoWorktreeBaseBranchDescription": "ブランチ名または HEAD（現在のチェックアウト）を入力します。空欄の場合は「高度」のベースブランチを使い、未設定なら Alma が選びます。",
         "refresh": "更新"
     },
     "github": {
@@ -5227,6 +5324,8 @@
     },
     "commandPalette": {
         "openBeside": "横に分割して開く",
+        "on": "オン",
+        "off": "オフ",
         "removeRecent": "履歴から削除",
         "placeholder": "スレッド、ファイル、設定、アクションを検索...",
         "searching": "検索中...",
@@ -5312,7 +5411,7 @@
             "uiWordWrap": "折り返し",
             "minimap": "ミニマップ表示",
             "systemCaret": "システムキャレット",
-            "toolCardExpand": "ツールカードのデフォルト展開",
+            "toolCardExpand": "ツール呼び出しの展開・折りたたみ",
             "terminalFont": "ターミナルフォント",
             "persistTerminals": "ターミナルセッション保持",
             "terminalCursorBlink": "ターミナルのカーソル点滅",
@@ -5700,6 +5799,9 @@
         "tabTools": "ツール",
         "moreTabs": "その他のタブ",
         "preparingWorkspace": "ワークスペースを準備中…",
+        "noWorkspaceTitle": "ワークスペースがありません",
+        "noWorkspaceDetail": "このチャットはフォルダーに接続されていません。フォルダーを選ぶと、ファイルの閲覧、変更の確認、ターミナルが使えます。",
+        "noWorkspaceAction": "フォルダーを選択…",
         "selectFileToPreview": "プレビューするファイルを選択",
         "writing": "書き込み中...",
         "noFilesYet": "まだファイルがありません。AI がここにファイルを作成します。",
@@ -5754,6 +5856,11 @@
         "insertions": "{{n}} 行追加(+)",
         "deletions": "{{n}} 行削除(-)",
         "failedCreateCommit": "コミットの作成に失敗",
+        "commitPushFailed": "ローカルにコミットしましたが、プッシュに失敗しました。",
+        "commitNotPushed": "ローカルにコミットしました。Git リモートを追加してからプッシュしてください。",
+        "commitBranchChanged": "ローカルにコミットしました。プッシュする前にブランチを確認してください。",
+        "commitReadFailed": "ローカルにコミットしましたが、読み取れませんでした。プッシュする前に Git の履歴を確認してください。",
+        "retryPush": "プッシュを再試行",
         "failedGenerateCommitMessage": "コミットメッセージの生成に失敗",
         "commitMessagePlaceholder": "コミットメッセージ...",
         "generateCommitMessage": "AI でコミットメッセージを生成",
@@ -6718,12 +6825,25 @@
         },
         "add": {
             "title": "コンピュータを追加",
-            "description": "そのコンピュータの Alma の「設定 › リモートアクセス › 高度」にあるペアリングリンクを貼り付けてください。",
-            "link": "ペアリングリンク",
+            "description": "そのコンピュータの Alma の「設定 › リモートアクセス › 高度」にあるペアリングリンクを貼り付けるか、SSH で接続できるコンピュータを入力してください。",
+            "link": "ペアリングリンクまたは SSH ホスト",
             "name": "名前",
             "optional": "任意",
             "checking": "リンクを確認中…",
-            "add": "追加"
+            "add": "追加",
+            "linkPlaceholder": "alma://connect?… または user@host",
+            "connecting": "{{name}} に接続中…",
+            "installing": "{{name}} に Herdr Core をインストール中…",
+            "needsCore": "{{name}} にはまだ Herdr Core がありません。Alma がインストールできます。",
+            "oldCore": "{{name}} の Herdr Core は古すぎます。Alma がアップデートできます。",
+            "installAdd": "インストールして追加",
+            "updateAdd": "アップデートして追加",
+            "unreachable": "{{name}} に接続できません：{{error}}。「ssh {{name}}」がパスワードなしでログインできるか確認してください。",
+            "alreadyAdded": "そのコンピュータはすでに追加されています。",
+            "nameTaken": "同じ名前のコンピュータがすでにあります。",
+            "badName": "名前に使えるのは英字 a–z、数字、- _ . です。",
+            "noCore": "SSH を使うには、このコンピュータで Herdr Core が動作している必要があります。",
+            "installFailed": "{{name}} に Herdr Core をインストールできませんでした：{{error}}"
         },
         "manage": {
             "title": "コンピュータ",
@@ -6733,6 +6853,7 @@
             "forget": "削除",
             "forgetTitle": "{{name}} を削除しますか？",
             "forgetDescription": "再度追加するにはペアリングリンクが必要です。",
+            "forgetSSH": "そこで動いているものはそのまま続きます。",
             "rename": "名前を変更…",
             "forgetMenu": "削除…",
             "done": "完了"
@@ -6757,6 +6878,7 @@
             "noFolders": "フォルダがありません",
             "browseUpdate": "フォルダを参照するには、そのコンピュータの Alma をアップデートしてください。",
             "browseFailed": "フォルダを開けませんでした。",
+            "computer": "コンピュータ",
             "folder": "フォルダ",
             "folderHint": "そのコンピュータ上のフォルダ。空欄ならホームフォルダです。",
             "browse": "選択…",
@@ -6783,6 +6905,7 @@
             "notConnected": "未接続",
             "direct": "ローカルネットワーク",
             "tailscale": "Tailscale で直接接続",
+            "vpn": "VPN で直接接続",
             "relay": "Relay 経由",
             "connecting": "接続中…",
             "relayReconnecting": "再接続中 · Relay 経由",
@@ -6814,6 +6937,7 @@
             "allRead": "すべて既読です",
             "workingSection": "作業中",
             "settled": "完了",
+            "newWorkspaceOn": "{{name}} に新しいワークスペースを作成",
             "groupByWorkspace": "ワークスペースでまとめる",
             "groupByStatus": "状態でまとめる",
             "wsStyle": "ワークスペースの表示",
@@ -6821,6 +6945,7 @@
             "wsStyleCards": "カード",
             "wsStyleDeck": "デッキ",
             "wsStyleDropdown": "ドロップダウン",
+            "wsStyleTree": "ツリー",
             "filterWorkspaces": "ワークスペースを絞り込む…",
             "noMatchingWorkspaces": "一致するワークスペースはありません",
             "useDropdownStyle": "ドロップダウンに切り替え",
@@ -6835,6 +6960,7 @@
             "wsLess": "折りたたむ",
             "wsAll": "すべてのワークスペース",
             "pinned": "ピン留め",
+            "later": "あとで",
             "queuePill": "{{blocked}} 件が対応待ち、{{done}} 件が完了",
             "mutedMark": "ミュート中",
             "asleep": "スリープ中"
@@ -6874,6 +7000,10 @@
             "reopenFailed": "再度開けませんでした: {{error}}",
             "noWorkspace": "その他",
             "cant": "このチャットはアーカイブできません",
+            "search": "過去のチャットを検索",
+            "searching": "検索中…",
+            "searchCut": "すべてを読み切れなかったため、見つかっていないチャットがあるかもしれません。",
+            "searchOutdated": "名前だけを検索しました。会話の内容も検索するには、そのコンピューターの Alma を更新してください。",
             "previewTip": "履歴を読み取り専用でプレビュー",
             "readOnlyBadge": "アーカイブ済み · 読み取り専用",
             "backToList": "過去のチャット",
@@ -6886,7 +7016,16 @@
         "moveToTui": {
             "done": "herdr TUI に移動しました",
             "failed": "herdr TUI に移動できませんでした：{{error}}",
-            "stayed": "Herdr Core に残りました：{{why}}"
+            "stayed": "Herdr Core に残りました：{{why}}",
+            "menu": "すべて herdr TUI へ…",
+            "moving": "herdr TUI に移動中… {{done}}/{{total}}",
+            "moved": "{{count}} 件を herdr TUI に移動しました",
+            "error": "herdr TUI に移動できませんでした",
+            "left": "{{count}} 件は Herdr Core に残りました：",
+            "newOnes": "新しいワークスペースは引き続き Herdr Core で開きます。設定 → 一般 で変更できます。",
+            "askWhy": "それぞれ会話を引き継いで開き直されます。作業中のものは Herdr Core に残り、分割したペインは別々のタブになります。",
+            "askTitle_one": "{{count}} 件のチャットを herdr TUI に移しますか？",
+            "askTitle_other": "{{count}} 件のチャットを herdr TUI に移しますか？"
         },
         "menu": {
             "moveToTui": "herdr TUI に移動",
@@ -6920,17 +7059,19 @@
             "title": "ワークツリー",
             "on": "新しいチャットごとに専用のワークツリーを使う",
             "base": "ベースブランチ",
-            "basePlaceholder": "デフォルトブランチ",
+            "basePlaceholder": "自動",
             "failed": "ワークツリーの設定を変更できませんでした: {{error}}",
             "hint": "ワークツリー",
             "creating": "ワークツリーを作成中…",
             "fromBase": "{{base}} から",
             "fromDefault": "デフォルトブランチから",
+            "fromSetting": "ベースブランチから",
             "createFailed": "ワークツリーを作成できませんでした",
             "retry": "再試行",
             "without": "ワークツリーなしで開く",
             "ready": "新しいワークツリーチャット",
             "readyDefault": "最初のメッセージを送信すると、デフォルトブランチから新しいワークツリーが作成されます。",
+            "readySetting": "最初のメッセージを送信すると、ベースブランチから新しいワークツリーが作成されます。",
             "readyBase": "最初のメッセージを送信すると、{{base}} から新しいワークツリーが作成されます。",
             "opening": "チャットを開いています…",
             "startingAgent": "{{name}} を起動中…",
@@ -6967,9 +7108,20 @@
             "defaultModelOf": "デフォルト · {{model}}",
             "modelTitle": "起動するモデル",
             "effortTitle": "思考の深さ",
+            "accountTitle": "起動に使うアカウント",
+            "defaultAccount": "デフォルトのアカウント",
+            "manageAccounts": "アカウントを管理…",
+            "accountOf": "アカウント：{{name}}",
             "defaultEffort": "デフォルト",
             "search": "モデルを検索",
             "noModels": "モデルが見つかりません",
+            "problem": {
+                "missing": "そちらには {{name}} がインストールされていません",
+                "timeout": "{{command}} の応答に時間がかかりすぎました",
+                "empty": "{{command}} はモデルを一つも返しませんでした",
+                "failed": "{{command}} が失敗しました",
+                "failedWith": "{{command}} が失敗しました: {{detail}}"
+            },
             "recent": "最近",
             "other": "その他",
             "custom": "カスタム",
@@ -7047,9 +7199,8 @@
             }
         },
         "migrate": {
-            "prompt": "{{count}} 件のチャットが旧 herdr にあります",
             "why": "Herdr Core ではターミナルがウィンドウに合わせて広がり、各チャットは会話を引き継いで開き直されます。移したチャットは herdr TUI には出なくなります。ターミナルでは hc を実行して接続します。",
-            "start": "Herdr Core に移行",
+            "start": "Herdr Core に移行…",
             "again": "残りを移行",
             "moving": "Herdr Core に移行中… {{done}}/{{total}}",
             "done": "{{count}} 件を Herdr Core に移行しました",
@@ -7062,7 +7213,16 @@
             "all": "すべてのチャットが Herdr Core にあります",
             "waiting": "{{count}} 件のチャットが Herdr Core に移ります",
             "waitingWhy": "それぞれ数分間アイドルになると移ります。",
-            "stuck": "{{count}} 件のチャットは Herdr Core に移せません"
+            "stuck": "{{count}} 件のチャットは Herdr Core に移せません",
+            "account": "別のアカウント",
+            "menu": "すべて Herdr Core へ…",
+            "ok": "移動",
+            "back": "元に戻す…",
+            "askWhy": "herdr TUI からは出て、会話を引き継いで Herdr Core で開き直されます。ターミナルでは hc を実行して接続します。いつでも元に戻せます。",
+            "prompt_one": "{{count}} 件のチャットが herdr TUI にあります",
+            "prompt_other": "{{count}} 件のチャットが herdr TUI にあります",
+            "askTitle_one": "{{count}} 件のチャットを Herdr Core に移しますか？",
+            "askTitle_other": "{{count}} 件のチャットを Herdr Core に移しますか？"
         },
         "empty": {
             "connecting": "接続中…",
@@ -7071,8 +7231,8 @@
             "tooOld": "ここでエージェントを使うには、そのコンピュータの Alma をアップデートしてください。",
             "offline": "herdr が起動していません",
             "offlineDetail": "そのコンピュータで herdr を起動すると、エージェントがここに表示されます。",
-            "noWorkspaces": "ワークスペースがありません",
-            "noWorkspacesDetail": "作成すると、フォルダでエージェントを実行できます。"
+            "noWorkspaces": "ワークスペースがまだありません",
+            "noWorkspacesDetail": "まずフォルダのワークスペースを作成してから、その中でエージェントを起動します。"
         },
         "status": {
             "blocked": "入力待ち",
@@ -7116,7 +7276,7 @@
             "nothingWorking": "作業中のエージェントはありません",
             "nothingWorkingDetail": "ターンを実行中のエージェントがここに表示されます。",
             "noAgents": "エージェントはまだありません",
-            "noAgentsDetail": "サイドバー上部の新規ボタンから始めましょう。"
+            "noAgentsDetail": "サイドバー上部の新規ボタンから、ワークスペース内でエージェントを起動します。"
         },
         "remoteBrowser": {
             "title": "リモートブラウザ",
@@ -7284,6 +7444,7 @@
             "sentWhileWorking": "作業中に送信",
             "quote": "引用",
             "recap": "振り返り",
+            "recapAsk": "元の依頼：{{ask}}",
             "teammateMessage": "@{{name}} からのメッセージ",
             "thinking": "思考",
             "thought": "思考済み",
@@ -7322,7 +7483,8 @@
             "suggestionHint": "クリックで送信、右クリックで編集してから送信。",
             "interruptHint": "{{keys}} でエージェントを止めて送信",
             "blocked": "{{name}} が操作の確認を待っています。先に上で答えてください。",
-            "blockedScreen": "{{name}} はターミナルで選択を待っています。先にそちらで答えてください。"
+            "blockedScreen": "{{name}} はターミナルで選択を待っています。先にそちらで答えてください。",
+            "openElsewhere": "この会話は別のアプリ（そのコンピューターの ChatGPT など）で開かれているため、Codex はここから書き込めません。そちらで閉じてから、もう一度送信してください。"
         },
         "annotate": {
             "action": "注釈",
@@ -7490,6 +7652,12 @@
             "resumeFailed": "再開できませんでした: {{error}}",
             "cancelFailed": "スヌーズを解除できませんでした: {{error}}",
             "snoozeFailed": "スヌーズできませんでした: {{error}}"
+        },
+        "later": {
+            "menu": "あとで",
+            "backToList": "リストに戻す",
+            "moved": "あとでに移動 · {{when}}",
+            "changeFailed": "あとでを更新できませんでした: {{error}}"
         },
         "widget": {
             "thisComputer": "このコンピュータ",
@@ -7693,6 +7861,7 @@
             "translation": "訳文",
             "bilingual": "対訳"
         },
+        "emphasis": "強調表示",
         "languages": "言語",
         "source": "翻訳元",
         "target": "翻訳先",
@@ -7733,6 +7902,11 @@
         "downloadTable": "表をダウンロード"
     },
     "lead": {
+        "note": {
+            "threads_one": "{{count}} 件のスレッドから報告",
+            "threads_other": "{{count}} 件のスレッドから報告",
+            "report": "スレッドの報告"
+        },
         "title": "リード",
         "openPanel": "リードを開く",
         "mode": "リードモード",
@@ -7809,6 +7983,10 @@
         }
     },
     "legion": {
+        "note": {
+            "brief": "作戦ブリーフ",
+            "update": "作戦の連絡"
+        },
         "title": "レギオン",
         "unavailable": "レギオンには新しい Alma サーバーが必要です",
         "empty": {
@@ -8055,7 +8233,10 @@
             "title": "確認",
             "raise": "予算を追加",
             "end": "ここまで",
-            "onceMore": "もう一度"
+            "onceMore": "もう一度",
+            "own": "自分の言葉で答える…",
+            "other": "その他…",
+            "close": "チャットで回答済み"
         },
         "feed": {
             "more": "以前の {{n}} 件",
@@ -8110,6 +8291,7 @@
             "open": "戦場を開く",
             "round": "ラウンド {{n}}/{{of}}",
             "asks": "確認 {{n}}",
+            "member": "{{name}} が確認待ち",
             "commander": "指揮官"
         },
         "dock": {
@@ -8129,6 +8311,13 @@
             "cover": "一歩ごとにチェック"
         }
     },
+    "serverProblem": {
+        "staleTitle": "アップデートが完了していません",
+        "stale": "バックグラウンドのサーバーが {{version}} のままです。Alma を終了し、最新版を上書きインストールしてください。",
+        "missingTitle": "Alma のサーバーが見つかりません",
+        "missing": "ウイルス対策ソフトに削除された可能性があります。Alma を終了し、最新版を上書きインストールしてください。",
+        "download": "ダウンロード"
+    },
     "bots": {
         "responding": "{{name}} が応答中…",
         "errOpenDM": "ボット DM を開けませんでした：{{error}}",
@@ -8145,6 +8334,7 @@
             "botsWithNew": "ボット（新着 {{count}}）",
             "rooms": "ルーム",
             "newRoom": "新しいルーム",
+            "resetOrder": "元の順序に戻す",
             "newRoomWith": "@{{slug}} と新しいルーム",
             "viewBubbles": "DM を吹き出しで表示",
             "viewChat": "DM を通常のチャット表示にする"

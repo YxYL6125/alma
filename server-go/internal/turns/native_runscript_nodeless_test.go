@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/yetone/alma/server-go/ai"
 	"github.com/yetone/alma/server-go/ai/jsjson"
@@ -125,5 +126,74 @@ func TestNodeLessRunScriptFallsBack(t *testing.T) {
 				t.Error("the sandbox ran")
 			}
 		})
+	}
+}
+
+// A subagent's run_script is approved like its Bash calls: the metadata
+// marks it isSubagent, so Decide approves it without a card and no grant
+// or pending approval is left behind while the Subagent row runs elsewhere.
+func TestSubagentRunScriptSkipsApproval(t *testing.T) {
+	if !localBridgeInGo() {
+		t.Skip("Node-less turns are off here")
+	}
+	tr, fb, d := nodeLessRunScriptTurn(t)
+	tr.bashCtx = &subagentBashCtx{ThreadID: tr.p.ThreadID, Local: true}
+	reqs := answer(t, d, true)
+	if _, handled, err := runScriptCall(tr); err != nil || !handled || len(fb.got) != 1 {
+		t.Fatalf("handled %v err %v, %d sandbox runs", handled, err, len(fb.got))
+	}
+	select {
+	case req := <-reqs:
+		t.Fatalf("subagent run_script raised an approval card: %s", jsonx.MarshalString(req))
+	default:
+	}
+}
+
+// The main thread's run_script still asks; its card carries isSubagent
+// false so Decide does not treat it as a subagent's call.
+func TestMainRunScriptStillAsks(t *testing.T) {
+	if !localBridgeInGo() {
+		t.Skip("Node-less turns are off here")
+	}
+	tr, fb, d := nodeLessRunScriptTurn(t)
+	reqs := answer(t, d, true)
+	if _, handled, err := runScriptCall(tr); err != nil || !handled || len(fb.got) != 1 {
+		t.Fatalf("handled %v err %v, %d sandbox runs", handled, err, len(fb.got))
+	}
+	var req *jsonx.Object
+	select {
+	case req = <-reqs:
+	case <-time.After(5 * time.Second):
+		t.Fatal("main-thread run_script raised no approval card")
+	}
+	meta, ok := jsonx.AsObject(req.Val("metadata"))
+	if !ok || meta.Val("isSubagent") != false || meta.Val("toolCallId") != "call1" {
+		t.Fatalf("metadata %s", jsonx.MarshalString(meta))
+	}
+}
+
+// PM-502: a background run's script stays in Go from the call to the
+// sandbox, and what the script calls is held to the agent's rules.
+func TestHeldRunScriptStaysInGo(t *testing.T) {
+	if !localBridgeInGo() {
+		t.Skip("Node-less turns are off here")
+	}
+	tr, fb, d := nodeLessRunScriptTurn(t)
+	answer(t, d, true)
+	g, src := &gateHook{}, "cron"
+	tr.r.PersonalGate = g.gate
+	tr.r.PersonalHeld = func(context.Context, string, string) bool { return true }
+	tr.p.PersonalGate = &nodebridge.TurnPersonalGate{Source: &src}
+	def := nodebridge.TurnTool{Name: "run_script", Native: &nodebridge.TurnNativeTool{Kind: "run_script"}}
+	if tr.personalKeepsInNode(def, ai.ToolExecutionOptions{ToolCallID: "call1", Ctx: tr.ctx}) {
+		t.Fatal("kept in Node")
+	}
+	if _, handled, err := runScriptCall(tr); err != nil || !handled || len(fb.got) != 1 || tr.shellOpen {
+		t.Fatalf("handled %v err %v, %d sandbox runs, shell %v", handled, err, len(fb.got), tr.shellOpen)
+	}
+	g.block = "not in the background"
+	ans, _, ok := tr.ptcNative(ptchost.Context{ThreadID: tr.p.ThreadID})(tr.ctx, []byte(`{"name":"Bash","args":{"command":"rm x"}}`))
+	if !ok || string(ans) != `{"result":"not in the background"}` || len(g.calls) != 1 || g.calls[0].source != "cron" {
+		t.Fatalf("inner call: %v %s %+v", ok, ans, g.calls)
 	}
 }

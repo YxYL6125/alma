@@ -14,27 +14,30 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/store"
 )
 
 // CodexProcess is a running Codex inside a herdr pane (codex-session.ts
 // CodexProcess). Daemon is Codex 0.165+'s app-server daemon, which is no
-// pane's Codex: PaneID is the pane its hooks speak for.
+// pane's Codex: PaneID is the pane its hooks speak for. External is a Codex
+// outside herdr (Codex Desktop's app-server) with Rollout open, one of these
+// for each it has open: it has no PaneID.
 type CodexProcess struct {
-	PaneID  string
-	Started float64
-	Resume  string
-	Rollout string
-	Resumed bool
-	Home    string
-	Daemon  bool
+	PaneID   string
+	Started  float64
+	Resume   string
+	Rollout  string
+	Resumed  bool
+	Home     string
+	Daemon   bool
+	External bool
 }
 
 // JSON is the process as Node builds it.
@@ -54,6 +57,9 @@ func (p CodexProcess) json(started bool) *jsonx.Object {
 	}
 	if p.Daemon {
 		o.Set("daemon", true)
+	}
+	if p.External {
+		o.Set("external", true)
 	}
 	if started {
 		o.Set("started", p.Started)
@@ -124,7 +130,7 @@ func (t CodexThread) JSON() *jsonx.Object {
 var (
 	seenMu    sync.Mutex
 	seenHomes []string
-	reHomeOf  = regexp.MustCompile(`^(` + jsDot + `*)[\\/]sessions[\\/]`)
+	reHomeOf  = lazyre.New(`^(` + jsDot + `*)[\\/]sessions[\\/]`)
 )
 
 // NoteCodexHomes is noteCodexHomes: the Codex homes these processes use,
@@ -159,11 +165,12 @@ func NoteCodexHomes(procs []CodexProcess) {
 	}
 }
 
-// SeenCodexHomes is codex-session.ts seenHomes, in the order they were seen.
+// SeenCodexHomes is codex-session.ts seenHomes, in the order they were seen,
+// and the homes of the person's further logins.
 func SeenCodexHomes() []string {
 	seenMu.Lock()
 	defer seenMu.Unlock()
-	return append([]string(nil), seenHomes...)
+	return append(append([]string(nil), seenHomes...), accountCodexHomes()...)
 }
 
 // CodexThreadsIn is codexThreadsIn: the threads of the registry in each
@@ -179,7 +186,7 @@ func CodexThreadsIn(homes []string) []CodexThread {
 	return out
 }
 
-var reStateDB = regexp.MustCompile(`^state_\d+\.sqlite$`)
+var reStateDB = lazyre.New(`^state_\d+\.sqlite$`)
 
 // registryThreads is the threads table of the newest state_N.sqlite in one
 // Codex home folder: nil without one or when the table is empty, an error
@@ -469,8 +476,8 @@ func ParseRolloutMeta(text string) *Rollout {
 }
 
 var (
-	rePsLine = regexp.MustCompile(`^` + jsS + `*(\d+) (` + jsDot + `{24})` + jsS + `+(` + jsDot + `*)$`)
-	reLstart = regexp.MustCompile(`^[A-Z][a-z]{2} ([A-Z][a-z]{2}) ([ \d]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$`)
+	rePsLine = lazyre.New(`^` + jsS + `*(\d+) (` + jsDot + `{24})` + jsS + `+(` + jsDot + `*)$`)
+	reLstart = lazyre.New(`^[A-Z][a-z]{2} ([A-Z][a-z]{2}) ([ \d]\d) (\d{2}):(\d{2}):(\d{2}) (\d{4})$`)
 	months   = map[string]time.Month{"Jan": 1, "Feb": 2, "Mar": 3, "Apr": 4, "May": 5, "Jun": 6, "Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12}
 )
 
@@ -529,6 +536,51 @@ func ParseCodexPs(text string, rollouts map[string]string, zone *time.Location) 
 	return out
 }
 
+// ParseExternalCodexPs is parseExternalCodexPs: the same `ps` lines as the
+// Codexes outside herdr, by every rollout each has open (by PID).
+func ParseExternalCodexPs(text string, open map[string][]string, zone *time.Location) []CodexProcess {
+	var out []CodexProcess
+	for _, line := range strings.Split(text, "\n") {
+		m := rePsLine.FindStringSubmatch(line)
+		if m == nil || len(open[m[1]]) == 0 {
+			continue
+		}
+		if started, ok := parseLstart(m[2], zone); ok {
+			out = append(out, externalCodex(m[3], started, open[m[1]])...)
+		}
+	}
+	return out
+}
+
+// externalCodex is externalCodex: a Codex outside herdr, once for each
+// rollout it has open; none for a pane's Codex. Nor for a managed daemon,
+// whatever its environment: it runs the threads of panes' TUIs too.
+func externalCodex(command string, started float64, open []string) []CodexProcess {
+	if _, ok := ParseCodexCommand(command); ok || reDaemon.MatchString(command) {
+		return nil
+	}
+	var out []CodexProcess
+	for _, file := range open {
+		out = append(out, CodexProcess{Started: started, Rollout: file, External: true})
+	}
+	return out
+}
+
+// ParseLsofOpenRollouts is parseLsofOpenRollouts: `lsof -Fpn` as PID → every
+// rollout it has open.
+func ParseLsofOpenRollouts(text string) map[string][]string {
+	out := map[string][]string{}
+	pid := ""
+	for _, line := range strings.Split(text, "\n") {
+		if strings.HasPrefix(line, "p") {
+			pid = line[1:]
+		} else if strings.HasPrefix(line, "n") && pid != "" && isRollout(line[1:]) {
+			out[pid] = append(out[pid], line[1:])
+		}
+	}
+	return out
+}
+
 // ParseLsofRollouts is parseLsofRollouts: `lsof -Fpn` as PID → the rollout
 // it has open. isSide nil is IsSideRollout.
 func ParseLsofRollouts(text string, isSide func(string) bool) map[string]string {
@@ -570,7 +622,7 @@ func lessUTF16(a, b string) bool {
 	return len(x) < len(y)
 }
 
-var reRollout = regexp.MustCompile(`/sessions/` + jsDot + `*/rollout-[^/]*\.jsonl$`)
+var reRollout = lazyre.New(`/sessions/` + jsDot + `*/rollout-[^/]*\.jsonl$`)
 
 // isRollout is reRollout.test(file), the regexp only for a path that ends
 // in .jsonl and has a sessions folder.
@@ -579,11 +631,11 @@ func isRollout(file string) bool {
 }
 
 var (
-	reAppServer = regexp.MustCompile(`^` + jsS + `*` + jsNS + `*codex` + jsS + `+app-server(?:` + jsS + `|$)`)
-	reDaemon    = regexp.MustCompile(`^` + jsS + `*` + jsNS + `*codex` + jsS + `+app-server` + jsS + `(?:` + jsDot + `*` + jsS + `)?--managed-daemon(?:` + jsS + `|$)`)
+	reAppServer = lazyre.New(`^` + jsS + `*` + jsNS + `*codex` + jsS + `+app-server(?:` + jsS + `|$)`)
+	reDaemon    = lazyre.New(`^` + jsS + `*` + jsNS + `*codex` + jsS + `+app-server` + jsS + `(?:` + jsDot + `*` + jsS + `)?--managed-daemon(?:` + jsS + `|$)`)
 	// JS's /i, spelt out: Go's (?i) also folds ſ to s and K (Kelvin) to k.
-	reResumeID = regexp.MustCompile(`(?:^|` + jsS + `)[Rr][Ee][Ss][Uu][Mm][Ee]` + jsS + `+([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:` + jsS + `|$)`)
-	reResume   = regexp.MustCompile(`(?:^|` + jsS + `)resume(?:` + jsS + `|$)`)
+	reResumeID = lazyre.New(`(?:^|` + jsS + `)[Rr][Ee][Ss][Uu][Mm][Ee]` + jsS + `+([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:` + jsS + `|$)`)
+	reResume   = lazyre.New(`(?:^|` + jsS + `)resume(?:` + jsS + `|$)`)
 )
 
 // ParseCodexCommand is parseCodexCommand: the pane and resumed thread in a

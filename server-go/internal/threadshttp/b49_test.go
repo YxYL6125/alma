@@ -453,3 +453,53 @@ func TestB49ContextUsageImagesAndExclusions(t *testing.T) {
 		t.Fatalf("new turn usage must ignore stale a baseline: got %v, want 180200", got)
 	}
 }
+
+func TestB49ACPContextUsageOverridesEstimateAndCumulativeOutput(t *testing.T) {
+	db, reg, svc := setupB26(t)
+	gaugeObj := `{"contextWindow":258400,"fixedOverhead":5359,"wireRatio":1.35,"hostZone":"UTC","outputReserve":32000}`
+	node := &b29Node{resp: func(*jsonx.Object) *jsonx.Object {
+		v, err := jsonx.Parse([]byte(gaugeObj))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v.(*jsonx.Object)
+	}}
+	svc.Node = node.call
+	settled(t, db)
+	big := strings.Repeat("x", 400_000)
+	exec(t, db, `UPDATE chat_messages SET message = ? WHERE id = 'a'`, `{"id":"a","role":"assistant","parts":[{"type":"text","text":"`+big+`"}]}`)
+
+	var liveUsed int
+	var liveInflight, liveOK bool
+	svc.ACPLiveContext = func(_, _, _ string) (int, bool, bool) {
+		return liveUsed, liveInflight, liveOK
+	}
+	read := func() (float64, float64) {
+		t.Helper()
+		o := routetest.Obj(t, reg, "GET", "/api/threads/t/context-usage?model=codex-acp:gpt-6.3-astra", "", 200)
+		return o.Val("totalTokens").(float64), o.Val("usagePercent").(float64)
+	}
+
+	// Mid-turn without saved usage: live ACP measurement beats the inflated estimate.
+	liveUsed, liveInflight, liveOK = 139282, true, true
+	if got, pct := read(); got != 139282 || pct != 53.9 {
+		t.Fatalf("inflight Go ACP: got %v (%v%%), want 139282 (53.9%%)", got, pct)
+	}
+	// Node-hosted ACP fallback via context-gauge response.
+	liveOK = false
+	gaugeObj = `{"contextWindow":258400,"fixedOverhead":5359,"wireRatio":1.35,"hostZone":"UTC","outputReserve":32000,"acpContextUsed":144542,"acpContextInflight":true}`
+	if got, pct := read(); got != 144542 || pct != 55.9 {
+		t.Fatalf("inflight Node ACP: got %v (%v%%), want 144542 (55.9%%)", got, pct)
+	}
+	// Finished turn with contextTokens: ignores cumulative outputTokens (68,108).
+	gaugeObj = `{"contextWindow":258400,"fixedOverhead":5359,"wireRatio":1.35,"hostZone":"UTC","outputReserve":32000}`
+	exec(t, db, `UPDATE chat_messages SET metadata = '{"usage":{"inputTokens":159870,"outputTokens":68108,"contextTokens":159870}}' WHERE id = 'a'`)
+	if got, pct := read(); got != 159870 || pct != 61.9 {
+		t.Fatalf("stored contextTokens: got %v (%v%%), want 159870 (61.9%%)", got, pct)
+	}
+	// While a new turn is in flight, live inflight reading overrides older stored usage.
+	liveUsed, liveInflight, liveOK = 65261, true, true
+	if got, pct := read(); got != 65261 || pct != 25.3 {
+		t.Fatalf("inflight post-compact overrides stale stored: got %v (%v%%), want 65261 (25.3%%)", got, pct)
+	}
+}

@@ -265,11 +265,11 @@ class RelayTunnel(private val origin: URI, private val code: String) {
 
         /** Whether a direct link bound to [bound] outlives a network change
          *  to [network] (with [vpn] the default VPN): only when its network
-         *  is still the one the phone reaches the Mac on. [publicRoad]: the
-         *  link runs to the Mac's public address, which cellular reaches too,
+         *  is still the one the phone reaches the Mac on. [remoteRoad]: the
+         *  link runs to a tailnet or public address, reachable on cellular too,
          *  so off Wi-Fi it survives as long as its network stays the default. */
-        fun directSurvives(bound: Any?, network: Any?, vpn: Any?, local: Boolean, publicRoad: Boolean = false): Boolean =
-            bound != null && (if (local) bound == network || bound == vpn else publicRoad && bound == network)
+        fun directSurvives(bound: Any?, network: Any?, vpn: Any?, local: Boolean, remoteRoad: Boolean = false): Boolean =
+            bound != null && (if (local) bound == network || bound == vpn else remoteRoad && bound == network)
 
         /** What an unanswered heartbeat ping means. A closed socket is a
          *  close, not an unresponsive link; frames that arrived since the
@@ -369,7 +369,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         const val ROUTE_SWITCH_WINDOW = 8_000L
         const val ROUTE_SWITCH_REASON = "Switching connection route"
         /** Why a "Tailscale only" connect found no road. */
-        const val TAILNET_ONLY_FAILURE = "Tailscale only: the Mac didn't answer on its Tailscale address. Check that Tailscale is on, on the phone and on the Mac."
+        const val TAILNET_ONLY_FAILURE = "Tailscale / VPN only: the computer didn't answer on its Tailscale or VPN address. Check that the VPN is on, on the phone and on the computer."
         /** Max time a retired link stays alive to finish draining in-flight HTTP calls on route switch. */
         const val RETIRED_DRAIN_TIMEOUT = 30_000L
         /** Request bodies strictly larger than this stream as `hbody` chunks when `sb: 1` is negotiated. */
@@ -630,16 +630,19 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     private fun directPlan(net: NetworkSnapshot?): DirectPlan {
         if (!RoutePreference.current.allowsDirect) return DirectPlan(null, "relay only (set in Settings)")
         if (RoutePreference.current == RoutePreference.TailnetOnly) {
-            // Any network may reach the tailnet through Tailscale's VPN, and
-            // there is no relay to prefer or remember.
+            // Let the probe decide reachability, even on a network that
+            // routes the tailnet without an Android VPN.
             val candidates = directCandidates()
                 ?: return DirectPlan(null, "Tailscale only (set in Settings), but the Mac's Tailscale addresses aren't known yet")
-            if (net == null || net == NetworkSnapshot.offline) return DirectPlan(null, "Tailscale only (set in Settings), offline")
-            if (net.vpn == null) return DirectPlan(null, "Tailscale only (set in Settings), but no VPN is on (is Tailscale connected?)")
+            if (net?.remoteNetwork == null) return DirectPlan(null, "Tailscale only (set in Settings), offline")
             return DirectPlan(DirectPlan.Dial(candidates, null), "Tailscale only (set in Settings): ${candidates.tailnet.joinToString(", ")}:${candidates.port}")
         }
         val candidates = directCandidates() ?: return DirectPlan(null, "relay (no LAN addresses from the Mac yet; direct is checked once ready)")
-        if (net == null || !net.local) return DirectPlan(null, "relay (not on Wi-Fi/Ethernet or a VPN${if (candidates.publicHosts.isEmpty()) "" else "; the public road ${candidates.publicHosts.joinToString(", ")} is checked once ready"})")
+        if (net == null || !net.local) {
+            val remote = candidates.remote
+            val note = if (remote.isEmpty()) "" else "; checking ${remote.joinToString(", ")} once ready"
+            return DirectPlan(null, "relay (not on Wi-Fi/Ethernet or a VPN$note)")
+        }
         lanFailures[net.key]?.let { failed ->
             if (now() - failed < LAN_FAILURE_MEMORY) return DirectPlan(null, "relay (direct failed on this network ${now() - failed}ms ago)")
         }
@@ -660,11 +663,16 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         }
         val remembered = last?.takeIf { it.host != null && it.host in effectiveCandidates.allHosts }?.let { m ->
             val host = m.host!!
-            if (host !in effectiveCandidates.publicHosts && !m.viaVpn && !m.tailnet && net.hotspot && net.matchesHotspot(host)) {
+            val remote = m.tailnet || host in effectiveCandidates.publicHosts
+            if (!remote && !m.viaVpn && net.hotspot && net.matchesHotspot(host)) {
                 LanProbe.Reach(host, null, tailnet = false, address = m.address)
             } else {
-                val road = if (host in effectiveCandidates.publicHosts) net.vpn ?: net.network ?: net.upstream else if (m.viaVpn || m.tailnet) net.vpn else net.network
-                road?.let { LanProbe.Reach(host, it, tailnet = m.tailnet, address = m.address) }
+                val road = when {
+                    remote -> net.remoteNetwork
+                    m.viaVpn -> net.vpn
+                    else -> net.network
+                }
+                road?.let { LanProbe.Reach(host, it, tailnet = remote, address = m.address) }
             }
         }
         val order = remembered?.let { "direct via ${it.host} (last time on this network)" }
@@ -1243,7 +1251,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     }
 
     private suspend fun handshake(url: URI, route: TunnelRoute, timeoutMs: Long, net: NetworkSnapshot?): Link {
-        // The Mac's LAN address means nothing over cellular: bind to the local network.
+        // Bind a direct socket to the same network that answered the probe.
         val address = if (route == TunnelRoute.Relay) relayAddress(url) else null
         val ws = WsLink(url, if (route == TunnelRoute.Direct) net?.network?.socketFactory else null, address)
         return handshake(ws, route, timeoutMs, net) {
@@ -1419,7 +1427,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         }
         setRoute(l.route, when {
             onRtc || (onTailnet && !onTailscale) -> DirectRoad.Internet
-            onTailscale -> DirectRoad.Tailscale
+            onTailscale -> DirectRoad.ofTailnet(l.reach?.host)
             else -> DirectRoad.Lan
         })
         setState(TunnelState.Ready)
@@ -1505,30 +1513,13 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     private suspend fun tryAddresses(trigger: String) {
         if (state != TunnelState.Ready || route != TunnelRoute.Relay || tryingDirect || !RoutePreference.current.allowsDirect) return
         val net = network.refresh() ?: network.current ?: return
-        if (trigger != "ready" && (net.local || !LanCandidateStore.load(code)?.publicHosts.isNullOrEmpty())) {
+        if (trigger != "ready" && (net.local || !directCandidates()?.remote.isNullOrEmpty())) {
             refreshLanCandidates()
         }
         val stored = directCandidates() ?: return
-        // Off Wi-Fi with no VPN only the Mac's public addresses can answer,
-        // over cellular; with none (or the internet road slower than the
-        // relay a moment ago) there is nothing to check. On hotspot-only, only
-        // probe LAN hosts belonging to the hotspot subnet (never stale private IPs).
-        val candidates = when {
-            net.hotspotOnly -> {
-                val matched = net.hotspotCandidates(stored)
-                when {
-                    matched.isNotEmpty() -> stored.copy(hosts = matched)
-                    (net.network ?: net.upstream) != null && stored.publicHosts.isNotEmpty() && !tailnetLeftOut(net) -> stored.publicOnly()
-                    else -> return
-                }
-            }
-            net.local -> stored
-            else -> {
-                if (net.network == null || stored.publicHosts.isEmpty() || tailnetLeftOut(net)) return
-                stored.publicOnly()
-            }
-        }
-        // Over cellular (a VPN on it, or the public road), a road that just
+        val lanOnly = tailnetLeftOut(net)
+        val candidates = net.probeCandidates(stored, remoteAvailable = !lanOnly && net.remoteNetwork != null) ?: return
+        // Over cellular (a VPN on it, or a remote address), a road that just
         // failed is left alone for a while: the check costs mobile data and
         // a few seconds of radio.
         if (net.tunnelOnly || !net.local) lanFailures[net.key]?.let { if (now() - it < LAN_FAILURE_MEMORY) return }
@@ -1538,7 +1529,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         try {
             val myEpoch = epoch
             val why = mutableListOf<String>()
-            val reach = LanProbe.reach(candidates, net, probeTimeout(net), lanOnly = tailnetLeftOut(net), failures = why)
+            val reach = LanProbe.reach(candidates, net, probeTimeout(net), lanOnly = lanOnly, failures = why)
             if (reach == null) {
                 // In the exported log once per distinct answer: the check
                 // runs every minute, and the same reasons each time say nothing new.
@@ -1787,7 +1778,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     private suspend fun networkChanged(snap: NetworkSnapshot) {
         val previous = lastNetwork
         lastNetwork = snap
-        if (previous == snap) return
+        if (previous == snap && previous.remoteNetwork == snap.remoteNetwork) return
         Log.relay.info("network changed: ${previous ?: "unknown"} → $snap")
         // Whatever road the tunnel is on, a socket bound to the old network
         // is about to die and redial on the new one (Wi-Fi → cellular on the
@@ -1801,7 +1792,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
                 // direct socket is bound to stays up: that socket is fine,
                 // and the heartbeat still catches it if it isn't.
                 val survives = if (directHotspotSubnets.isNotEmpty()) snap.hotspot && snap.hotspotSubnets == directHotspotSubnets
-                else directSurvives(directNetwork, snap.network, snap.vpn, snap.local, publicRoad = onTailnet && !onTailscale)
+                else directSurvives(directNetwork, snap.network ?: snap.upstream, snap.vpn, snap.local, remoteRoad = onTailnet)
                 if (survives) {
                     Log.relay.info("route: staying direct (its network is still up)")
                     return
@@ -1812,7 +1803,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
                 scope.launch { runCatching { connect() } }
             }
             TunnelRoute.Relay -> {
-                if (!snap.local && LanCandidateStore.load(code)?.publicHosts.isNullOrEmpty()) return
+                if (!snap.local && directCandidates()?.remote.isNullOrEmpty()) return
                 delay(1000)
                 tryDirect("network change")
             }

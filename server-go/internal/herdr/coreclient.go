@@ -83,7 +83,7 @@ func DecodeFrames(buf []byte) (frames []CoreFrame, rest []byte) {
 // coreRPCError is rpcError: herdr-core's error as a HerdrRpcError, its
 // kind the code.
 func coreRPCError(e any) *RPCError {
-	code, msg := "error", "herdr-core error"
+	code, msg, hint := "error", "herdr-core error", ""
 	if o := objOf(e); o != nil {
 		if s, ok := o.Val("message").(string); ok {
 			msg = s
@@ -92,9 +92,10 @@ func coreRPCError(e any) *RPCError {
 			if s, ok := d.Val("kind").(string); ok {
 				code = s
 			}
+			hint, _ = strAt(d, "hint")
 		}
 	}
-	return &RPCError{Code: code, Message: msg}
+	return &RPCError{Code: code, Message: msg, Hint: hint}
 }
 
 func unavailable(msg string) *RPCError { return &RPCError{Code: "herdr_unavailable", Message: msg} }
@@ -198,6 +199,12 @@ func closedMsg(err error, msg string) *RPCError {
 // Call is call(method, params, timeoutMs): one request, one answer;
 // `timeout` bounds the whole exchange.
 func (c *CoreClient) Call(method string, params any, timeout time.Duration) (any, error) {
+	return c.callWith(method, params, timeout, jsonx.Parse)
+}
+
+// callWith is Call with its answer's line parsed by parse, which must not
+// keep the line.
+func (c *CoreClient) callWith(method string, params any, timeout time.Duration, parse func(line []byte) (any, error)) (any, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 	type dialed struct {
@@ -238,7 +245,7 @@ func (c *CoreClient) Call(method string, params any, timeout time.Duration) (any
 			return nil, a.err
 		}
 		c.noteAnswerSize(method, len(a.line))
-		v, err := jsonx.Parse(a.line)
+		v, err := parse(a.line)
 		if err != nil {
 			return nil, err
 		}

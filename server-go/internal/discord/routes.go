@@ -30,7 +30,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"sort"
 	"strconv"
@@ -39,6 +38,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"golang.org/x/text/collate"
 	"golang.org/x/text/language"
 
@@ -87,7 +87,7 @@ var errDefer = httpx.ErrDefer
 
 // reID is what Go puts in a route path: the ids discord.js interpolates as
 // they are (anything else goes to Node, whose URL would differ).
-var reID = regexp.MustCompile(`^[0-9A-Za-z_-]+$`)
+var reID = lazyre.New(`^[0-9A-Za-z_-]+$`)
 
 // --- Node's state ---
 
@@ -317,6 +317,7 @@ func errObj(msg string) *jsonx.Object {
 type callErr struct {
 	msg      string
 	deferred bool
+	status   int // Discord's 4xx, 0 for anything else
 }
 
 func (e *callErr) Error() string { return e.msg }
@@ -420,7 +421,12 @@ func (c *routeCall) requestOnce(method, route, query string, b wireBody) (*restR
 		if res.status == http.StatusUnauthorized {
 			c.unauthorized = true
 		}
-		return nil, discordAPIError(res)
+		err := discordAPIError(res)
+		var ce *callErr
+		if errors.As(err, &ce) {
+			ce.status = res.status
+		}
+		return nil, err
 	}
 	return res, nil
 }
@@ -1237,8 +1243,8 @@ func (rt *Runtime) routeReaction(w http.ResponseWriter, r *http.Request, b []byt
 	return answer(true)
 }
 
-var reEmoji = regexp.MustCompile(`<?(?:(a):)?(\w{2,32}):(\d{17,19})?>?`)
-var reEmojiID = regexp.MustCompile(`^\d{17,19}$`)
+var reEmoji = lazyre.New(`<?(?:(a):)?(\w{2,32}):(\d{17,19})?>?`)
+var reEmojiID = lazyre.New(`^\d{17,19}$`)
 
 // reactionEmoji is MessageManager.react's emojiId for a string emoji:
 // resolvePartialEmoji, then `${a:}name:id` or encodeURIComponent(name).
@@ -1272,7 +1278,7 @@ func reactionEmoji(s string) (string, bool) {
 	return encodeURIComponent(m[2])
 }
 
-var reURLSafe = regexp.MustCompile(`^[0-9%A-Za-z_-]+$`)
+var reURLSafe = lazyre.New(`^[0-9%A-Za-z_-]+$`)
 
 // routeArg is what discord-api-types' Routes do to each argument: one
 // that is not URL-safe (digits, letters, %, - and _) goes through

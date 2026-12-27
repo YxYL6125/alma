@@ -22,6 +22,7 @@ interface PluginContext {
     readonly events: EventsAPI;
     readonly ui: UIAPI;
     readonly chat: ChatAPI;
+    readonly channels: ChannelsAPI;
     readonly providers: ProvidersAPI;
     readonly workspace: WorkspaceAPI;
     readonly settings: SettingsAPI;
@@ -375,6 +376,195 @@ tools.register('readRepoFile', {
 ```
 
 Prefer the explicit `outputSafetyMode` field for new plugins.
+
+---
+
+## Channels API
+
+Carry the chats of a network Alma doesn't connect itself (QQ, IRC, your company's
+messenger…) to the user's bots. Needs the `channels:register` permission.
+
+The plugin moves plain text in both directions. Everything else is Alma's and the
+user's: which chats may write at all, which bot answers in each, whether a group is
+answered only when the bot is mentioned, one conversation per chat, and answering
+a message once.
+
+```typescript
+interface ChannelsAPI {
+    register(definition: ChannelDefinition): PluginChannel;
+}
+
+interface ChannelDefinition {
+    id: string; // letters, digits, "-" and "_"; unique within the plugin
+    name: string; // what the user sees in Settings
+    maxLength?: number; // longest text of one message; 2000 by default
+    send(message: ChannelOutgoing): Promise<void> | void; // throw when it failed
+}
+
+interface ChannelOutgoing {
+    account?: string;
+    chatId: string;
+    kind: 'private' | 'group';
+    text: string; // plain text, already split to maxLength
+    replyTo?: string; // the message this answers, on the first part only
+}
+
+interface PluginChannel extends Disposable {
+    receive(message: ChannelMessage): Promise<'queued' | 'waiting' | 'ignored' | 'duplicate' | 'busy'>;
+}
+
+interface ChannelMessage {
+    id: string | number; // the network's message id; the same id is answered once
+    account?: string | number; // which of your accounts got it, when there are several
+    chatId: string | number;
+    chatName?: string;
+    kind: 'private' | 'group';
+    sender: { id: string | number; name?: string };
+    text: string;
+    mentioned?: boolean; // group messages: does it name the bot (@)?
+}
+```
+
+`receive` tells what becomes of a message:
+
+| Result | Meaning |
+|--------|---------|
+| `queued` | It will be answered through `send` |
+| `waiting` | The user hasn't allowed this chat yet; it is listed in Settings |
+| `ignored` | A group message that doesn't name the bot |
+| `duplicate` | A message with this id was already taken |
+| `busy` | Too many messages of this chat wait already |
+
+### What the user does
+
+A chat is never answered before the user allows it. After its first message it is
+listed under **Settings → Channels → Plugins**; there the user allows it, picks its
+bot and, for a group, whether the bot answers every message or only those that
+mention it. A message that arrived before that is not answered later: send it again.
+
+Bots answer other people without tools and without the user's memory. For their own
+private chat the user picks **This is me** instead, and the bot is there what it is in
+Alma. `/new` starts a chat's conversation over.
+
+Disposing the channel, or switching the plugin off, takes the network away; the
+allowed chats are kept for the next time.
+
+### Usage: QQ through OneBot
+
+A complete plugin that connects QQ groups through a program that speaks
+[OneBot 11](https://github.com/botuniverse/onebot-11), such as NapCat. There, switch on
+the forward WebSocket server and set the message format to *array*.
+
+`manifest.json`:
+
+```json
+{
+    "id": "onebot-qq",
+    "name": "QQ (OneBot)",
+    "version": "1.0.0",
+    "description": "Connects QQ chats to Alma's bots through OneBot 11",
+    "author": "You",
+    "main": "main.js",
+    "engines": { "alma": ">=0.4.3123" },
+    "type": "integration",
+    "permissions": ["channels:register"],
+    "activationEvents": ["onStartup"],
+    "contributes": {
+        "configuration": {
+            "title": "QQ (OneBot)",
+            "properties": {
+                "url": { "type": "string", "default": "ws://127.0.0.1:3001", "description": "OneBot WebSocket address" },
+                "token": { "type": "string", "default": "", "description": "Access token" }
+            }
+        }
+    }
+}
+```
+
+`main.js`:
+
+```javascript
+export async function activate({ channels, settings, logger }) {
+    let socket;
+    let retry;
+    let stopped = false;
+    let echo = 0;
+    const calls = new Map(); // echo → the call that waits for its answer
+
+    const call = (action, params) =>
+        new Promise((resolve, reject) => {
+            if (socket?.readyState !== WebSocket.OPEN) return reject(new Error('OneBot is not connected'));
+            const id = String(++echo);
+            const timer = setTimeout(() => finish(new Error(`${action}: no answer`)), 15_000);
+            const finish = (error, data) => {
+                clearTimeout(timer);
+                calls.delete(id);
+                error ? reject(error) : resolve(data);
+            };
+            calls.set(id, finish);
+            socket.send(JSON.stringify({ action, params, echo: id }));
+        });
+
+    const qq = channels.register({
+        id: 'qq',
+        name: 'QQ',
+        maxLength: 3000,
+        async send({ chatId, kind, text, replyTo }) {
+            const message = [{ type: 'text', data: { text } }];
+            if (replyTo && kind === 'group') message.unshift({ type: 'reply', data: { id: replyTo } });
+            const to = kind === 'group' ? { group_id: chatId } : { user_id: chatId };
+            await call('send_msg', { message_type: kind, ...to, message });
+        },
+    });
+
+    async function onEvent(e) {
+        if (e.post_type !== 'message' || !Array.isArray(e.message) || e.user_id === e.self_id) return;
+        const group = e.message_type === 'group';
+        const text = e.message.filter(s => s.type === 'text').map(s => s.data.text).join('').trim();
+        if (!text) return;
+        await qq.receive({
+            id: e.message_id,
+            account: e.self_id,
+            chatId: group ? e.group_id : e.user_id,
+            chatName: group ? e.group_name : undefined,
+            kind: group ? 'group' : 'private',
+            sender: { id: e.user_id, name: e.sender?.card || e.sender?.nickname },
+            text,
+            mentioned: e.message.some(s => s.type === 'at' && String(s.data.qq) === String(e.self_id)),
+        });
+    }
+
+    function connect() {
+        const url = new URL(settings.get('url', 'ws://127.0.0.1:3001'));
+        const token = settings.get('token', '');
+        if (token) url.searchParams.set('access_token', token);
+        socket = new WebSocket(url);
+        socket.onmessage = ({ data }) => {
+            const m = JSON.parse(data);
+            const finish = m.echo && calls.get(m.echo);
+            if (finish) finish(m.status === 'failed' ? new Error(m.wording || m.message || `retcode ${m.retcode}`) : null, m.data);
+            else onEvent(m).catch(error => logger.warn(`A message was not taken: ${error.message}`));
+        };
+        socket.onclose = () => {
+            for (const finish of [...calls.values()]) finish(new Error('OneBot went away'));
+            if (!stopped) retry = setTimeout(connect, 5_000);
+        };
+        socket.onerror = () => logger.warn('No connection to OneBot');
+    }
+    connect();
+
+    const watch = settings.onDidChange(() => socket.close()); // onclose connects again
+    return {
+        dispose() {
+            stopped = true;
+            clearTimeout(retry);
+            watch.dispose();
+            socket.close();
+            qq.dispose();
+        },
+    };
+}
+```
 
 ---
 

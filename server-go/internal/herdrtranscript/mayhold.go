@@ -4,6 +4,9 @@ import "bytes"
 
 var (
 	userWord         = []byte(`"user"`)
+	agentWord        = []byte(`"assistant"`)
+	textBlockWord    = []byte(`"type":"text"`)
+	textContentWord  = []byte(`"content":"`)
 	queuedWord       = []byte("queued_command")
 	localCommandWord = []byte("local_command")
 )
@@ -20,6 +23,21 @@ func (t *Transcript) MayHoldUser(line []byte) bool {
 		return claudeMayHoldUser(line)
 	case Codex, Pi:
 		return bytes.Contains(line, userWord) // the message's role
+	}
+	return true
+}
+
+// MayHoldMessage is MayHoldUser for a message of the user's or the agent's:
+// false is certain, Parse would give no "user" and no "assistant" item.
+func (t *Transcript) MayHoldMessage(line []byte) bool {
+	switch t.format() {
+	case Claude, OpenCode, Grok:
+		if bytes.Contains(line, agentWord) && (bytes.Contains(line, textBlockWord) || bytes.Contains(line, textContentWord)) {
+			return true
+		}
+		return claudeMayHoldUser(line)
+	case Codex, Pi:
+		return bytes.Contains(line, userWord) || bytes.Contains(line, agentWord)
 	}
 	return true
 }
@@ -137,6 +155,30 @@ func eachMember(b []byte, i int, fn func(key []byte, at int) bool) bool {
 		}
 		if i = skipValue(b, i); i < 0 {
 			return false
+		}
+	}
+}
+
+// eachItem calls fn with where each item of the array at i begins, until it
+// answers false.
+func eachItem(b []byte, i int, fn func(at int) bool) {
+	if i >= len(b) || b[i] != '[' {
+		return
+	}
+	for i++; ; {
+		i = skipSpace(b, i)
+		if i >= len(b) || b[i] == ']' {
+			return
+		}
+		if b[i] == ',' {
+			i++
+			continue
+		}
+		if !fn(i) {
+			return
+		}
+		if i = skipValue(b, i); i < 0 {
+			return
 		}
 	}
 }

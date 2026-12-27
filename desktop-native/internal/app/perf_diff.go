@@ -16,17 +16,17 @@ const (
 
 // hdcDiffCache keeps the last Herdr diff line lists, so a frame redraw
 // of an unchanged Edit does not re-diff its files.
-type hdcDiffKey struct{ old, new string }
+type hdcDiffSourceKey struct{ old, new string }
 
 var hdcDiffs = struct {
 	mu sync.Mutex
-	c  *sourceLRU[hdcDiffKey, []msgDiffLine]
-}{c: newSourceLRU[hdcDiffKey, []msgDiffLine](32, nil)}
+	c  *sourceLRU[hdcDiffSourceKey, []msgDiffLine]
+}{c: newSourceLRU[hdcDiffSourceKey, []msgDiffLine](32, nil)}
 
 // hdcDiffLines is msgLineDiff cached for herdr's diff view. The returned
 // slice is shared and must not be mutated.
 func hdcDiffLines(oldS, newS string) []msgDiffLine {
-	k := hdcDiffKey{oldS, newS}
+	k := hdcDiffSourceKey{oldS, newS}
 	hdcDiffs.mu.Lock()
 	if lines, ok := hdcDiffs.c.get(k); ok {
 		hdcDiffs.mu.Unlock()

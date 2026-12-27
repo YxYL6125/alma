@@ -1,7 +1,6 @@
 package app
 
 import (
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 
 	"github.com/yetone/alma/desktop-native/internal/herdr"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -137,10 +137,10 @@ func hdcRunesIndexAll(h, n []rune) []int {
 }
 
 var (
-	hdcCiteFenceRe  = regexp.MustCompile("(?m)^[ \t]*(```|~~~).*$")
-	hdcCiteImageRe  = regexp.MustCompile(`!\[[^\]]*\]\([^)]*\)`)
-	hdcCiteLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\([^)]*\)`)
-	hdcCiteLeadRe   = regexp.MustCompile(`(?m)^[ \t]*(#{1,6}|>|[-*+]|\d+[.)])[ \t]+`)
+	hdcCiteFenceRe  = lazyre.New("(?m)^[ \t]*(```|~~~).*$")
+	hdcCiteImageRe  = lazyre.New(`!\[[^\]]*\]\([^)]*\)`)
+	hdcCiteLinkRe   = lazyre.New(`\[([^\]]+)\]\([^)]*\)`)
+	hdcCiteLeadRe   = lazyre.New(`(?m)^[ \t]*(#{1,6}|>|[-*+]|\d+[.)])[ \t]+`)
 	hdcCiteMarkRepl = strings.NewReplacer("**", "", "`", "", "~~", "")
 )
 
@@ -234,7 +234,7 @@ func hdcCiteItemText(it *herdr.ChatItem) string {
 	case herdr.KindAssistant:
 		return it.Text
 	case herdr.KindUser:
-		if it.Queued {
+		if it.Queued || relayNoteOf(it.Text) != nil {
 			return ""
 		}
 		shown, _ := bdSplitContext(hdcDisplayQueued(hdcUserText(it.Text)))

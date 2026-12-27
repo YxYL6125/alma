@@ -69,8 +69,10 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 			rt.requestFrame()
 		}
 	case platform.PointerMove:
+		rt.endStrayDataDrag() // alma patch
 		rt.pointerMove(x, y)
 	case platform.PointerDown:
+		rt.endStrayDataDrag() // alma patch
 		rt.pointerMove(x, y)
 		rt.pointerDown(x, y, ev.Button, Modifiers(ev.Mods), ev.Clicks)
 	case platform.PointerUp:
@@ -124,6 +126,10 @@ func (rt *engine) event(ev platform.SurfaceEvent) (taken bool) {
 		rt.focusChanged()
 	case platform.SurfaceBlur:
 		rt.windowFocused = false
+		if rt.buttonHeld { // alma patch
+			rt.buttonHeld = false
+			rt.requestFrame()
+		}
 		rt.selection.dragging = false
 		rt.endAutoscroll() // alma patch
 		// Keys let go of elsewhere never come back up here.
@@ -294,6 +300,7 @@ func (rt *engine) rehover() {
 	}
 	rt.chain = old[:0]
 	if rt.watchHover(chain) {
+		rt.follow.quiet = false // alma patch
 		rt.redraw, rt.repaintDue = false, time.Time{}
 		rt.host.requestFrame()
 	}
@@ -328,7 +335,7 @@ func (rt *engine) pointerMove(x, y float32) {
 		dx, dy := rt.pressed.vector(rt.pointerX, rt.pointerY, x-rt.pointerX, y-rt.pointerY)
 		rt.pressed.dragX += dx
 		rt.pressed.dragY += dy
-		rt.pressed.drag.move(rt.now(), dx, dy, x-rt.pointerX, y-rt.pointerY)
+		rt.pressed.dragged().move(rt.now(), dx, dy, x-rt.pointerX, y-rt.pointerY)
 		if rt.pressed.flags&(flagTrackPointer|flagDraggable|flagEditable|flagSelectable) != 0 {
 			rt.requestFrame()
 		} else {
@@ -395,7 +402,9 @@ func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks i
 	} else {
 		rt.downs = append(rt.downs, 0)
 	}
+	rt.pressLost = false
 	if button == 0 {
+		rt.buttonHeld = true
 		rt.keyAt = 0
 		if len(chain) > 0 {
 			rt.keyAt = chain[0]
@@ -440,7 +449,7 @@ func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks i
 		h.pressed = true
 		h.pressPending = true
 		h.pressX, h.pressY = h.local(x, y)
-		h.drag.reset(rt.now(), x, y)
+		h.pressAt(rt.now(), x, y)
 		return
 	}
 	if button == 2 && rt.autoscrollPress(chain, x, y) {
@@ -473,7 +482,7 @@ func (rt *engine) pointerDown(x, y float32, button int, mods Modifiers, clicks i
 	target.pressed, target.pressMods = true, mods
 	target.pressPending = true
 	target.pressX, target.pressY = target.local(x, y)
-	target.drag.reset(rt.now(), x, y)
+	target.pressAt(rt.now(), x, y)
 	if button == 0 && rt.pressTextSelection(target, x, y, mods, clicks) {
 		return
 	}
@@ -523,6 +532,15 @@ func (rt *engine) pointerUp(button, clicks int) {
 	if rt.downing > 0 {
 		rt.ups = append(rt.ups, [2]int{button, clicks})
 		return
+	}
+	if button == 0 {
+		rt.buttonHeld = false
+	}
+	if rt.pressLost && rt.pressed == nil {
+		// alma patch: nothing below asks for the frame that tells
+		// PointerHeld's callers.
+		rt.pressLost = false
+		rt.requestFrame()
 	}
 	if button == 2 && rt.auto.id != 0 {
 		rt.autoscrollRelease() // alma patch
@@ -574,8 +592,8 @@ func (rt *engine) pointerUp(button, clicks int) {
 	rt.pressed = nil
 	s.pressed = false
 	// A press that moved ends a drag; a click does not.
-	s.released = s.drag.n > 1
-	v := s.drag.velocities(rt.now())
+	s.released = s.dragged().n > 1
+	v := s.dragged().velocities(rt.now())
 	s.releaseVX, s.releaseVY, s.releaseWX, s.releaseWY = v[0], v[1], v[2], v[3]
 	if s.editor != nil {
 		s.editor.release()
@@ -1295,6 +1313,14 @@ func (rt *engine) editEvent(ev editEvent) {
 	}
 	if h := rt.focusHandler(); h != nil && h.editor == nil {
 		kind := map[editKind]InputKind{editInsert: InputText, editCompose: InputCompose, editCommand: InputCommand}[ev.kind]
+		switch kind {
+		case InputText:
+			rt.ime.preedit = ""
+		case InputCompose:
+			rt.ime.preedit, rt.ime.in = ev.text, h.id
+		case InputCommand:
+			rt.endCompose()
+		}
 		handled := kind != 0 && rt.deliver(h, InputEvent{Kind: kind, Text: ev.text, Caret: ev.caret})
 		if !handled && kind == InputCommand && ev.text == "pasteAndMatchStyle" {
 			// A handler of text without styles pastes it as Paste does.
@@ -1329,6 +1355,16 @@ func (rt *engine) editEvent(ev editEvent) {
 	s.editor.queue = append(s.editor.queue, ev)
 	rt.blinkStart = rt.now()
 	rt.requestFrame()
+}
+
+// endCompose types what an input method composes in an element without a
+// client, as a composition in a text input is committed: before a command,
+// and as the element loses the keyboard.
+func (rt *engine) endCompose() {
+	if text := rt.ime.preedit; text != "" {
+		rt.ime.preedit = ""
+		rt.deliver(rt.states[rt.ime.in], InputEvent{Kind: InputText, Text: text})
+	}
 }
 
 // commandKeys are the keys of the Edit menu's commands.
@@ -1389,10 +1425,14 @@ const imeContext = 512
 // updateTextInput tells the host where text input goes, and the text
 // around the caret.
 func (rt *engine) updateTextInput() {
+	if rt.ime.in != rt.focused || !rt.windowFocused {
+		rt.endCompose()
+	}
 	var t platform.TextInputState
 	base := 0
 	if s := rt.states[rt.focused]; s != nil && s.textClient != nil && rt.windowFocus() && s.flags&flagDisabled == 0 && (s.editor == nil || !s.editor.readOnly) {
 		t.Active, t.Client, t.NoInputMethod = true, s.textAdapter, s.noIME
+		_, t.Composing = s.textAdapter.MarkedRange()
 		sel := s.textAdapter.Selection()
 		caret := sel.Caret()
 		if bounds, _, ok := s.textAdapter.BoundsForRange(TextInputRange{Start: caret, End: caret}); ok {
@@ -1403,7 +1443,7 @@ func (rt *engine) updateTextInput() {
 		}
 	} else if s != nil && s.editor == nil && s.input != nil && s.takesText && rt.windowFocus() {
 		// An element taking text itself: no text around the caret.
-		t.Active, t.NoInputMethod = true, s.noIME
+		t.Active, t.NoInputMethod, t.Composing = true, s.noIME, rt.ime.preedit != ""
 		r := transformRect(s.world, Rect{s.x + s.caret.X, s.y + s.caret.Y, s.caret.W, s.caret.H})
 		t.Caret = rt.toWindow(platform.RectF{X: float64(r.X), Y: float64(r.Y), W: float64(r.W), H: float64(r.H)})
 	}
@@ -1712,7 +1752,7 @@ func (e *node) DragVelocity() (vx, vy float32) {
 	if !s.pressed {
 		return 0, 0
 	}
-	return s.drag.velocity(e.c.rt.now())
+	return s.dragged().velocity(e.c.rt.now())
 }
 
 // DragEnded reports whether the pointer pressing the element, and moving,
@@ -1748,6 +1788,23 @@ type dragTrack struct {
 type dragSample struct {
 	at           time.Time
 	x, y, wx, wy float32
+}
+
+// dragged returns the element's track, one of its own once it was pressed:
+// few of a window's elements ever are. (alma patch)
+func (s *state) dragged() *dragTrack {
+	if s.drag == nil {
+		return &dragTrack{}
+	}
+	return s.drag
+}
+
+// pressAt starts tracking a press at the window's point (x, y).
+func (s *state) pressAt(now time.Time, x, y float32) {
+	if s.drag == nil {
+		s.drag = new(dragTrack)
+	}
+	s.drag.reset(now, x, y)
 }
 
 // reset starts tracking a press at the window's point (x, y).

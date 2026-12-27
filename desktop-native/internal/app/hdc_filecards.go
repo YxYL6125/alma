@@ -7,7 +7,6 @@ package app
 
 import (
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/yetone/alma/desktop-native/internal/herdr"
 	"github.com/yetone/alma/desktop-native/internal/i18n"
+	"github.com/yetone/alma/desktop-native/internal/lazyre"
 	"github.com/yetone/alma/desktop-native/internal/theme"
 )
 
@@ -77,6 +77,7 @@ func hdcDeliverable(abs, cwd string) bool {
 type hdcCardsE struct {
 	files []string
 	at    time.Time
+	finds uint64 // pathLateFinds when it was made
 }
 
 type hdcReplyFilesKey struct {
@@ -111,7 +112,8 @@ func hdcReplyFiles(text, cwd, home string) []string {
 		}
 	}
 	hdcCardsMu.Unlock()
-	if ok && (len(e.files) > 0 || time.Since(e.at) < 5*time.Second) {
+	finds := pathLateFinds.Load()
+	if ok && e.finds == finds && (len(e.files) > 0 || time.Since(e.at) < 5*time.Second) {
 		return e.files
 	}
 	var files []string
@@ -125,7 +127,7 @@ func hdcReplyFiles(text, cwd, home string) []string {
 		hdcCardsPrev = hdcCardsM
 		hdcCardsM = make(map[hdcReplyFilesKey]hdcCardsE, 64)
 	}
-	hdcCardsM[key] = hdcCardsE{files, time.Now()}
+	hdcCardsM[key] = hdcCardsE{files, time.Now(), finds}
 	hdcCardsMu.Unlock()
 	return files
 }
@@ -234,6 +236,12 @@ type hdcSent struct {
 	call   string // the tool call that sent it: a file sent twice is two widgets
 }
 
+// A POSIX path sent to a Windows client belongs to the pane's host.
+// Only a widget fetched from that host may use it, never a local file open.
+func (s hdcSent) usableIn(sel *hdcSel) bool {
+	return filepath.IsAbs(s.path) || (s.widget && strings.HasPrefix(s.path, "/") && hdcWidgetSrcOf(sel, s.path).far)
+}
+
 // hdcSentCalls is what a finished shell call sent, in order: the lines
 // `alma send` printed when it has them, the command line otherwise.
 //
@@ -269,7 +277,7 @@ func hdcSentCalls(t *herdr.ToolCall) []hdcSent {
 }
 
 // hdcSentLine is the line `alma send` prints in a herdr pane (bin/alma).
-var hdcSentLine = regexp.MustCompile(`(?m)^✅ Sent (.+) to the user: (their Alma chat draws it as a live widget|it shows in their Alma chat as a file they can open)\.\s*$`)
+var hdcSentLine = lazyre.New(`(?m)^✅ Sent (.+) to the user: (their Alma chat draws it as a live widget|it shows in their Alma chat as a file they can open)\.\s*$`)
 
 // hdcSentOutput is what a call's output says `alma send` sent.
 func hdcSentOutput(out string) []hdcSent {
@@ -278,11 +286,13 @@ func hdcSentOutput(out string) []hdcSent {
 	}
 	var sent []hdcSent
 	for _, m := range hdcSentLine.FindAllStringSubmatch(out, -1) {
-		p := strings.TrimSpace(m[1])
-		if !filepath.IsAbs(p) { // an older CLI's bare file name
+		// No cwd or home: accept absolute paths only, including a remote
+		// pane's POSIX paths even when the client runs on Windows.
+		p := hdcResolvePath(strings.TrimSpace(m[1]), "", "")
+		if p == "" { // an older CLI's bare file name
 			continue
 		}
-		sent = append(sent, hdcSent{path: filepath.Clean(p), widget: strings.HasSuffix(m[2], "live widget")})
+		sent = append(sent, hdcSent{path: p, widget: strings.HasSuffix(m[2], "live widget")})
 	}
 	return sent
 }
@@ -330,8 +340,8 @@ func hdcSentCmd(t *herdr.ToolCall) []hdcSent {
 					a = filepath.Join(h, a[2:])
 				}
 			}
-			if filepath.IsAbs(a) {
-				s := hdcSent{path: filepath.Clean(a), widget: widget}
+			if p := hdcResolvePath(a, "", ""); p != "" {
+				s := hdcSent{path: p, widget: widget}
 				if widget {
 					var title []string
 					for k := j + 1; k < len(words) && !hdcShellOp(words[k]); k++ {
@@ -413,7 +423,11 @@ func (a *App) hdcSentCards(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, g []h
 	var files []hdcSent
 	for i := range g {
 		if g[i].Kind == herdr.KindTool {
-			files = append(files, hdcSentCalls(g[i].Tool)...)
+			for _, s := range hdcSentCalls(g[i].Tool) {
+				if s.usableIn(ps.sel) {
+					files = append(files, s)
+				}
+			}
 		}
 	}
 	if len(files) == 0 || ps.sel == nil {

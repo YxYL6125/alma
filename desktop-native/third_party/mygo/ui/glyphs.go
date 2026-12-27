@@ -101,10 +101,58 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c Color) {
 	baseline := sys.Baseline(y * s)
 	start := int32(len(p.s.Glyphs))
 	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s
-	var run *glyphRun
 	if sys.JoinsGlyphs() {
-		run = &glyphRun{}
+		p.joinedGlyphs(glyphs, x, baseline, c, shade)
+	} else {
+		// alma patch: the line's glyphs read at once.
+		var wide uint16
+		wideSet := false
+		r := sys.ReadGlyphs(s, p.opaque)
+		for i := range glyphs {
+			g := &glyphs[i]
+			if g.font == nil {
+				continue
+			}
+			pen := (x + g.X) * s
+			if !p.transform.Set && (pen > right || pen+(g.Advance+g.font.Size)*s < left) {
+				continue
+			}
+			gi := r.Glyph(g.font, g.id, pen, g.shadeIn(shade))
+			if !gi.OK {
+				continue
+			}
+			if !wideSet {
+				wide, wideSet = p.glyphWide(c), true
+			}
+			p.s.Glyphs = append(p.s.Glyphs, scene.Glyph{
+				X: float32(math.Floor(float64(pen))) + gi.Left, Y: baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
+				U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
+				Color: color, Wide: wide, Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
+			})
+		}
+		r.Close()
 	}
+	if end := int32(len(p.s.Glyphs)); end > start {
+		p.add(scene.Op{Kind: scene.OpGlyphs, Start: start, End: end})
+	}
+}
+
+// shadeIn is the shade a glyph takes in text of one. alma patch
+func (g *Glyph) shadeIn(shade text.Shade) text.Shade {
+	if g.thick {
+		return text.Thick
+	} else if g.flat {
+		return text.Flat
+	}
+	return shade
+}
+
+// joinedGlyphs adds the glyphs to the scene as Glyphs does, for systems
+// that join those sharing pixels.
+func (p *Painter) joinedGlyphs(glyphs []Glyph, x, baseline float32, c Color, shade text.Shade) {
+	sys, s, color := p.rt.text, p.scale, c.scene()
+	left, right := p.clip.X*s, (p.clip.X+p.clip.W)*s
+	run := &glyphRun{}
 	for _, g := range glyphs {
 		if g.font == nil {
 			continue
@@ -114,33 +162,18 @@ func (p *Painter) Glyphs(glyphs []Glyph, x, y float32, c Color) {
 			continue
 		}
 		ix := float32(math.Floor(float64(pen)))
-		shade := shade
-		if g.thick {
-			shade = text.Thick
-		} else if g.flat {
-			shade = text.Flat
-		}
+		shade := g.shadeIn(shade)
 		gi := sys.Glyph(g.font, g.id, s, pen, shade, p.opaque)
 		if !gi.OK {
 			continue
 		}
-		sg := scene.Glyph{
+		run.add(p, text.Glyph{Font: g.font, ID: g.id}, gi, pen, scene.Glyph{
 			X: ix + gi.Left, Y: baseline + gi.Top, W: float32(gi.W), H: float32(gi.H),
 			U: gi.X, V: gi.Y, UW: gi.W, VH: gi.H,
 			Color: color, Wide: p.glyphWide(c), Colored: gi.Colored, Subpixel: gi.Subpixel, Thin: gi.Thin,
-		}
-		if run != nil {
-			run.add(p, text.Glyph{Font: g.font, ID: g.id}, gi, pen, sg, shade, baseline)
-			continue
-		}
-		p.s.Glyphs = append(p.s.Glyphs, sg)
+		}, shade, baseline)
 	}
-	if run != nil {
-		run.flush(p, baseline)
-	}
-	if end := int32(len(p.s.Glyphs)); end > start {
-		p.add(scene.Op{Kind: scene.OpGlyphs, Start: start, End: end})
-	}
+	run.flush(p, baseline)
 }
 
 // TextLine paints the glyphs of the first line of l, a layout of this

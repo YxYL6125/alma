@@ -28,7 +28,6 @@ import (
 	"log"
 	"math/big"
 	"net/http"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -43,6 +42,7 @@ import (
 	"github.com/yetone/alma/server-go/ai/provider"
 	"github.com/yetone/alma/server-go/ai/providerutils"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/llmsession"
 	"github.com/yetone/alma/server-go/internal/providers"
 	"github.com/yetone/alma/server-go/internal/turns"
@@ -378,7 +378,7 @@ func (s *Service) raw(r row, modelID string, models []modelEntry) (provider.Lang
 	}
 	switch r.typ {
 	case "openai":
-		return openai.New(openai.Settings{APIKey: &key, BaseURL: base, Fetch: net}).Responses(modelID), nil
+		return turns.ResponsesModel(openai.Settings{APIKey: &key, BaseURL: base, Fetch: net}, modelID), nil
 	case "anthropic":
 		st := anthropic.Settings{APIKey: &key, Fetch: net}
 		if base != "" {
@@ -428,7 +428,7 @@ func (s *Service) raw(r row, modelID string, models []modelEntry) (provider.Lang
 	return nil, nodeBecause("provider type " + typeWord(r.typ))
 }
 
-var httpToken = regexp.MustCompile("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
+var httpToken = lazyre.New("^[!#$%&'*+\\-.^_`|~0-9A-Za-z]+$")
 
 // customHeaders is the parsed provider.customHeaders (goTurnCustomHeadersPortable
 // decides what Go sends): ok false defers.
@@ -487,7 +487,7 @@ func (s *Service) custom(r row, modelID string, models []modelEntry) (provider.L
 		f = maxCompletionTokens(f)
 	}
 	// wrapFetchWithStreamUsageFallback(wrapFetchWithCacheControlFallback(customFetch)).
-	f = streamUsageFallback(turns.CacheControlFallback(f))
+	f = streamUsageFallback(turns.CacheControlFallback(turns.RefusedParams(modelID, f)))
 	return openaicompat.New(openaicompat.Settings{
 		Name: r.name, BaseURL: r.baseURL.String, APIKey: r.apiKey, Fetch: f, Headers: headers, IncludeUsage: true,
 	}).ChatModel(modelID), nil
@@ -496,7 +496,7 @@ func (s *Service) custom(r row, modelID string, models []modelEntry) (provider.L
 // fetch is networkFetch as the SDK's fetch; ua, when set, is
 // forceCustomUserAgent's value.
 func (s *Service) fetch(ua string) providerutils.FetchFunc {
-	return func(req *http.Request) (*http.Response, error) {
+	return providers.LocalModelFetch(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodPost {
 			return nil, &errUnportedFetch{fmt.Errorf("method %s", req.Method)}
 		}
@@ -537,7 +537,7 @@ func (s *Service) fetch(ua string) providerutils.FetchFunc {
 			Body:       res.Body,
 			Request:    req,
 		}, nil
-	}
+	})
 }
 
 // rebody runs next with a new body.
@@ -578,7 +578,7 @@ func maxCompletionTokens(next providerutils.FetchFunc) providerutils.FetchFunc {
 	}
 }
 
-var streamOptionsRe = regexp.MustCompile(`(?i)stream_options|include_usage`)
+var streamOptionsRe = lazyre.New(`(?i)stream_options|include_usage`)
 
 // streamUsageFallback is wrapFetchWithStreamUsageFallback: a 4xx answer to
 // a body carrying stream_options whose text names it is retried once

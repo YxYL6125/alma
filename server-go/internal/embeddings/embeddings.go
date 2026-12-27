@@ -20,12 +20,12 @@ import (
 	"errors"
 	"math"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/nodebridge"
 	"github.com/yetone/alma/server-go/internal/providers"
 )
@@ -54,7 +54,7 @@ type Result struct {
 
 const defaultModel = "text-embedding-3-small"
 
-var schemeRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.\-]*:`)
+var schemeRE = lazyre.New(`^[A-Za-z][A-Za-z0-9+.\-]*:`)
 
 // validURL is `new URL(s)` not throwing. ok=false: Go cannot tell.
 func validURL(s string) (valid, ok bool) {
@@ -141,6 +141,7 @@ func ParseModelString(m string) (providerID, modelID string, ok bool) {
 type row struct {
 	id, typ, apiKey, baseURL string
 	hasBase, enabled         bool
+	models                   any // the stored list
 }
 
 func rowOf(o *jsonx.Object) (row, bool) {
@@ -156,6 +157,7 @@ func rowOf(o *jsonx.Object) (row, bool) {
 		return r, false
 	}
 	r.apiKey = providers.PrimaryAPIKey(r.apiKey)
+	r.models = o.Val("availableModels")
 	switch b := o.Val("baseURL").(type) {
 	case string:
 		r.baseURL, r.hasBase = b, b != ""
@@ -236,7 +238,7 @@ func Resolve(ctx context.Context, db *sql.DB) (*Provider, error) {
 	if configured != "" {
 		for _, p := range rows {
 			if p.id == configured && p.enabled && hasCredentials(p) {
-				return done(&Provider{Type: sdkType(p.typ), APIKey: p.apiKey, BaseURL: base(p), Model: model})
+				return done(&Provider{Type: sdkType(p.typ), APIKey: p.apiKey, BaseURL: base(p), Model: providers.EmbedderOf(p.models, model)})
 			}
 		}
 	}
@@ -249,7 +251,7 @@ func Resolve(ctx context.Context, db *sql.DB) (*Provider, error) {
 		return row{}, false
 	}
 	if p, ok := find("openai"); ok {
-		return done(&Provider{Type: "openai", APIKey: p.apiKey, BaseURL: base(p), Model: model})
+		return done(&Provider{Type: "openai", APIKey: p.apiKey, BaseURL: base(p), Model: providers.EmbedderOf(p.models, model)})
 	}
 	if p, ok := find("aihubmix"); ok {
 		b := aihubmixOpenAIBaseURL

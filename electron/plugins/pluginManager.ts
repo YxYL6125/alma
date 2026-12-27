@@ -18,12 +18,14 @@ import {
     PluginManifestSchema,
 } from './types';
 import { pluginHooks } from './hooks';
+import { closePluginChannels } from './channels';
 import { pluginPanelManager } from './panelManager';
 import { statusBarManager } from './statusBarManager';
 import { resolveBunPath } from '../bunPath';
-import { createPluginContext, setPluginActivating, setPluginManifestThemes, type PluginContext, type Thread, type Message } from './context';
+import { createPluginContext, notifyPluginSettings, setPluginActivating, setPluginManifestThemes, type PluginContext, type Thread, type Message } from './context';
 import type { PluginThemeColors } from './themeManager';
 import { networkFetch } from '../network';
+import { pluginEntryPath } from './entryPath';
 
 const execFileAsync = promisify(execFile);
 
@@ -727,6 +729,7 @@ export default _default;
             // Nothing answers what it had already put on screen.
             statusBarManager.removePluginItems(id);
             pluginPanelManager.removePluginPanels(id);
+            closePluginChannels(id);
             plugin.status = 'error';
             plugin.error = error instanceof Error ? error.message : String(error);
             return false;
@@ -780,6 +783,7 @@ export default _default;
             // bar item kept it there, its command gone.
             statusBarManager.removePluginItems(id);
             pluginPanelManager.removePluginPanels(id);
+            closePluginChannels(id);
 
             // Remove from active plugins
             this.activePlugins.delete(id);
@@ -987,7 +991,7 @@ export default _default;
                     return; // Skip the directory entry itself
                 }
 
-                const localPath = path.join(tempDir, localRelativePath);
+                const localPath = pluginEntryPath(tempDir, localRelativePath);
 
                 if (zipEntry.dir) {
                     // Create directory
@@ -1168,7 +1172,9 @@ export default _default;
     }
 
     /**
-     * Request permission for a plugin
+     * Whether a plugin may use `permission`. What its manifest asks for is
+     * granted when it is installed, with no dialog; anything else is refused,
+     * and so is a permission the user has denied (PUT /api/plugins/:id/permissions).
      */
     async requestPermission(pluginId: string, permission: PluginPermission): Promise<boolean> {
         const plugin = this.plugins.get(pluginId);
@@ -1180,8 +1186,8 @@ export default _default;
             return true;
         }
 
-        // TODO: Show permission request dialog to user
-        // For now, auto-grant if in manifest
+        if (existing?.status === 'denied') return false;
+
         const manifestPermissions = plugin.manifest.permissions || [];
         if (manifestPermissions.includes(permission)) {
             const now = new Date().toISOString();
@@ -1309,7 +1315,7 @@ export default _default;
         const plugin = this.plugins.get(id);
         if (!plugin) return false;
 
-        plugin.settings = { ...plugin.settings, ...settings };
+        this.setPluginSettings(plugin, { ...plugin.settings, ...settings });
         plugin.updatedAt = new Date().toISOString();
 
         if (this.savePluginState) {
@@ -1331,6 +1337,16 @@ export default _default;
         }
 
         return true;
+    }
+
+    /**
+     * New settings from the user: a plugin that is running hears of them.
+     */
+    setPluginSettings(plugin: PluginInfo, settings: Record<string, unknown>): void {
+        const before = plugin.settings ?? {};
+        plugin.settings = settings;
+        const context = this.pluginContexts.get(plugin.id);
+        if (context) notifyPluginSettings(context, before, settings);
     }
 
     /**

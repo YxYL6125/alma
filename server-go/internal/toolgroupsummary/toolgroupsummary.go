@@ -24,7 +24,6 @@ import (
 	"log"
 	"net/http"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -33,6 +32,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/llmsession"
 	"github.com/yetone/alma/server-go/internal/router"
 	"github.com/yetone/alma/server-go/internal/toolmodel"
@@ -42,16 +42,16 @@ import (
 const Group = "tool-group-summary"
 
 // SystemPrompt instructs the tool model to produce concise, human-readable
-// one-line summaries in all four Alma UI languages at once.
+// one-line summaries in all five Alma UI languages at once.
 const SystemPrompt = `You summarize a sequence of agent thinking and tool calls into one concise, natural, human-readable line describing what this block of work accomplished.
 Rules:
 - Write like a clear status update for a human reader, naming the concrete topic, file, feature, or goal when visible.
 - NEVER use vague filler like "Ran tools", "Other steps", "Tool calls", "Executed commands", or "工具调用".
-- Concise single line: 4-10 words in English; 8-22 characters in Chinese/Japanese; 4-10 words in Russian.
+- Concise single line: 4-10 words in English; 8-22 characters in Chinese/Japanese; 10-30 characters in Korean; 4-10 words in Russian.
 - Plain text only: no markdown, no HTML, no surrounding quotes, no trailing period.
 - Stay strictly grounded in the provided tool calls, thinking excerpts, and context; never invent unrelated topics.
-Return ONLY a JSON object with four localized strings, no prose or code fences:
-{"en": "...", "zh": "...", "ja": "...", "ru": "..."}`
+Return ONLY a JSON object with five localized strings, no prose or code fences:
+{"en": "...", "zh": "...", "ja": "...", "ru": "...", "ko": "..."}`
 
 const (
 	defaultConcurrency = 2
@@ -74,6 +74,7 @@ type SummaryText struct {
 	Zh string `json:"zh"`
 	Ja string `json:"ja"`
 	Ru string `json:"ru,omitempty"`
+	Ko string `json:"ko,omitempty"`
 }
 
 // Object returns the JSON object representation matching Node's shape.
@@ -87,6 +88,9 @@ func (s *SummaryText) Object() *jsonx.Object {
 	o.Set("ja", s.Ja)
 	if s.Ru != "" {
 		o.Set("ru", s.Ru)
+	}
+	if s.Ko != "" {
+		o.Set("ko", s.Ko)
 	}
 	return o
 }
@@ -684,7 +688,7 @@ func ReadOne(db *sql.DB, key string) (*SummaryText, error) {
 	if err := json.Unmarshal([]byte(raw.String), &s); err != nil {
 		return nil, nil
 	}
-	if s.En == "" && s.Zh == "" && s.Ja == "" && s.Ru == "" {
+	if s.En == "" && s.Zh == "" && s.Ja == "" && s.Ru == "" && s.Ko == "" {
 		return nil, nil
 	}
 	return &s, nil
@@ -723,7 +727,7 @@ func ReadBatch(db *sql.DB, keys []string) (map[string]*SummaryText, error) {
 				continue
 			}
 			var s SummaryText
-			if json.Unmarshal([]byte(raw.String), &s) == nil && (s.En != "" || s.Zh != "" || s.Ja != "" || s.Ru != "") {
+			if json.Unmarshal([]byte(raw.String), &s) == nil && (s.En != "" || s.Zh != "" || s.Ja != "" || s.Ru != "" || s.Ko != "") {
 				out[k] = &s
 			}
 		}
@@ -773,13 +777,13 @@ func Upsert(db *sql.DB, segmentKey, threadID, messageID, toolSignature string, s
 // ---- Prompt construction & cleaning ----
 
 var (
-	reToolPrefix = regexp.MustCompile(`^(?:default_api:|functions\.|mcp_tools_)`)
-	reMCPName    = regexp.MustCompile(`^mcp__([^_]+(?:_[^_]+)*)__(.+)$`)
-	reHTMLTag    = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
-	reLeadLabel  = regexp.MustCompile(`(?i)^(?:summary|title|label|摘要|标题|概要)\s*[:：]\s*`)
-	reSpaces     = regexp.MustCompile(`\s+`)
-	reURLHost    = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)`)
-	reGeneric    = regexp.MustCompile(`(?i)^(?:\d+\s+)?(?:other\s+steps?|steps?|tool\s+calls?|tools?\s+used|ran\s+tools?|executed\s+tools?|working|thinking|n/?a|null|undefined|工具调用|其他步骤)$`)
+	reToolPrefix = lazyre.New(`^(?:default_api:|functions\.|mcp_tools_)`)
+	reMCPName    = lazyre.New(`^mcp__([^_]+(?:_[^_]+)*)__(.+)$`)
+	reHTMLTag    = lazyre.New(`(?i)</?[a-z][^>]*>`)
+	reLeadLabel  = lazyre.New(`(?i)^(?:summary|title|label|摘要|标题|概要)\s*[:：]\s*`)
+	reSpaces     = lazyre.New(`\s+`)
+	reURLHost    = lazyre.New(`^[a-zA-Z][a-zA-Z0-9+.-]*://([^/?#]+)`)
+	reGeneric    = lazyre.New(`(?i)^(?:\d+\s+)?(?:other\s+steps?|steps?|tool\s+calls?|tools?\s+used|ran\s+tools?|executed\s+tools?|working|thinking|n/?a|null|undefined|工具调用|其他步骤)$`)
 )
 
 // NormalizeToolName strips wrapper prefixes (mcp_tools_, default_api:,
@@ -968,9 +972,10 @@ func CleanSummary(raw string) *SummaryText {
 	zh := str("zh")
 	ja := str("ja")
 	ru := str("ru")
+	ko := str("ko")
 	fallback := en
 	if fallback == "" {
-		for _, cand := range []string{zh, ja, ru} {
+		for _, cand := range []string{zh, ja, ru, ko} {
 			if cand != "" {
 				fallback = cand
 				break
@@ -992,7 +997,10 @@ func CleanSummary(raw string) *SummaryText {
 	if ru == "" {
 		ru = en
 	}
-	return &SummaryText{En: en, Zh: zh, Ja: ja, Ru: ru}
+	if ko == "" {
+		ko = en
+	}
+	return &SummaryText{En: en, Zh: zh, Ja: ja, Ru: ru, Ko: ko}
 }
 
 func cleanLine(raw string) string {

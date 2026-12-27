@@ -23,7 +23,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -32,6 +31,7 @@ import (
 	"github.com/yetone/alma/server-go/internal/authbase"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/providers"
 	"github.com/yetone/alma/server-go/internal/router"
 )
@@ -75,7 +75,7 @@ var requestHeaders = []kv{
 }
 
 // AccountIDRe is COPILOT_ACCOUNT_ID_RE (electron/server.ts).
-var AccountIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var AccountIDRe = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
 // Service owns the account store and the caches.
 type Service struct {
@@ -120,7 +120,7 @@ func (s *Service) saveToken(id, token string) error {
 	if err := s.ensureDir(); err != nil {
 		return err
 	}
-	return os.WriteFile(s.tokenPath(id), []byte(token), 0o644)
+	return authbase.WriteSecret(s.tokenPath(id), []byte(token))
 }
 
 func (s *Service) saveMeta(info *jsonx.Object, id string) error {
@@ -136,6 +136,7 @@ func (s *Service) accessToken(id string) *string {
 	if err != nil {
 		return nil
 	}
+	authbase.CloseSecret(s.tokenPath(id))
 	t := jsonx.DecodeUTF8(data)
 	return &t
 }

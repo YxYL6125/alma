@@ -29,6 +29,7 @@ func (a *App) botAuthorBadge(c *ui.Context, p *theme.Palette, m *api.Message, st
 	if seed == "" {
 		seed = ba.Name
 	}
+	a.botPicNeed(ba.Avatar)
 	ui.Row(c.Key("bot-author-"+m.ID)).Padding(0, 13, 0, 13).Margin(0, 0, 3.25, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 		botAvatarLive(c.Key("av"), p, ba.Avatar, colorHex, seed, 18, a.botMessageMood(m, streaming, last), "msg-"+m.ID, false)
 		ui.Text(c, ba.Name).FontSize(textXs).FontWeight(600).LineHeight(lhXs).TextColor(p.Foreground).Unselectable()
@@ -47,11 +48,18 @@ func (a *App) botAuthorBadge(c *ui.Context, p *theme.Palette, m *api.Message, st
 // a group chat says who is typing: "A is thinking", "A and B are thinking",
 // "A and 3 more are thinking", with up to three avatars stacked.
 func (a *App) botTypingBanner(c *ui.Context, p *theme.Palette, ts *threadState) {
-	if ts == nil || !a.generating[ts.id] {
+	if ts == nil {
+		return
+	}
+	// A room is at work while a member thinks: the members think in threads
+	// of their own, and a server from before postmortem 539 leaves the room
+	// out of generating_snapshot.
+	room := a.botRoomFor(ts.id)
+	if room == nil && !a.generating[ts.id] {
 		return
 	}
 	var who []api.BotAuthorMeta
-	if room := a.botRoomFor(ts.id); room != nil {
+	if room != nil {
 		for _, id := range a.botRoomThinking(room) {
 			if ba, ok := a.botCapsuleAuthor(room, id); ok {
 				who = append(who, ba)
@@ -482,7 +490,7 @@ func (a *App) sbBotsUnderCard() bool {
 func (a *App) sbBotsListed() []api.BotProfile {
 	card := a.sbBotsUnderCard()
 	out := make([]api.BotProfile, 0, len(a.bots.bots))
-	for _, b := range a.bots.bots {
+	for _, b := range botsInOrder(a.bots.bots, a.bots.order.local) {
 		if b.Enabled && !(b.IsDefault && card) {
 			out = append(out, b)
 		}
@@ -522,6 +530,7 @@ func (a *App) sbBotsGroups(c *ui.Context, p *theme.Palette) {
 			for _, bot := range bots {
 				active := bot.DmThreadID != nil && *bot.DmThreadID != "" && a.current == *bot.DmThreadID
 				row := a.sbBotsRow(c, p, "sb-bot-"+bot.ID, bot.Name, active)
+				a.sbBotRowDrag(row, &bot, bots)
 				if row.Clicked() {
 					a.openBotDM(bot.ID)
 				}
@@ -539,6 +548,7 @@ func (a *App) sbBotsGroups(c *ui.Context, p *theme.Palette) {
 					if view, _ := a.botDMViewLabel(); m.Item(view).Chosen() { // bots_dm_view.go
 						a.botDMSetChatView(!a.botDMChatView())
 					}
+					a.botsOrderMenu(m)
 					if !bot.IsDefault {
 						m.Separator()
 						if m.Item(T("settings.bots.deleteBotMenu", "Delete Bot…")).Chosen() {
@@ -755,7 +765,7 @@ func botRoomRoleSuffix(mode, role string) string {
 }
 
 // msgFoldsWhileLive: the message's live thinking stays folded until opened
-// by hand. Settings → Chat "Auto-collapse reasoning" asks it of every turn;
+// by hand. Settings → Chat "Fold thinking" asks it of every turn;
 // a bot's message in a room always does, since a relay where each bot thinks
 // in turn laid every bot's thinking out one after another (yetone, room
 // "all").

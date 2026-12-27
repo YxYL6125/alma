@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,17 +37,22 @@ type hdcPicker struct {
 // hdcSwitchContinueSettle is the brief pause between sending /model and
 // sending "Continue" when triggered from the usage-limit Switch model button.
 var hdcSwitchContinueSettle = 600 * time.Millisecond
+
 // hdcFetchModels asks the computer what the agent takes (GET
 // /api/herdr/models, its catalog and what its config starts it on).
 func (a *App) hdcFetchModels(ps *hdcPaneSt, d *hdcDraft, agent, cwd string) {
 	b := ps.sel.Backend
-	key := b.HostID + "\x00" + agent + "\x00" + cwd
+	account := ""
+	if agent == "codex" {
+		account = ps.sel.Raw.Account.ID
+	}
+	key := hdsLaunchCacheKey(b.HostID, agent, cwd, account)
 	k := &d.picker
 	if k.askFor == key && time.Since(k.askAt) < 5*time.Minute {
 		return
 	}
 	if k.askFor != key {
-		if cached, ok := a.hdsLaunchCached(b.HostID, agent, cwd); ok {
+		if cached, ok := a.hdsLaunchCached(b.HostID, agent, cwd, account); ok {
 			k.opts = cached
 		} else {
 			k.opts = herdr.AgentLaunch{} // another agent's list never shows for this one
@@ -56,35 +62,39 @@ func (a *App) hdcFetchModels(ps *hdcPaneSt, d *hdcDraft, agent, cwd string) {
 	hostID := b.HostID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		opts, ok := b.AgentLaunchOfFast(ctx, agent, cwd)
+		opts, ok := b.AgentLaunchOfFast(ctx, agent, cwd, account)
 		cancel()
 		a.update(func() {
 			if ok {
-				a.hdsLaunchPut(hostID, agent, cwd, opts)
+				a.hdsLaunchPut(hostID, agent, cwd, account, opts)
 				if k.askFor == key && !(opts.Loading && len(k.opts.Models) > 0 && len(opts.Models) == 0) {
 					k.opts = opts
 				}
 			}
 		})
-		if ok && opts.Loading {
+		for n := 0; ok && opts.Loading && n < hdsLaunchAsks; n++ {
 			ctx2, cancel2 := context.WithTimeout(context.Background(), 30*time.Second)
-			fullOpts, ok2 := b.AgentLaunchOf(ctx2, agent, cwd)
+			full, ok2 := b.AgentLaunchOf(ctx2, agent, cwd, account)
 			cancel2()
 			if ok2 {
 				a.update(func() {
-					a.hdsLaunchPut(hostID, agent, cwd, fullOpts)
+					a.hdsLaunchPut(hostID, agent, cwd, account, full)
 					if k.askFor == key {
-						k.opts = fullOpts
+						k.opts = full
 					}
 				})
 			}
+			opts, ok = full, ok2
 		}
 	}()
 }
 
 // hdcClaudeModels is Claude Code's list as its /model takes it: the
 // host's (its aliases, else ours), each alias named with the model the
-// user pointed it at ("Sonnet → glm-4.6"), then the other models set up.
+// user pointed it at ("Sonnet → glm-4.6"; a newer host has named it
+// already, "Sonnet · glm-4.6"), then the other models set up, unless the
+// list has none of the aliases: a `modelPicker` that replaces them is the
+// whole list.
 func hdcClaudeModels(l herdr.AgentLaunch, st *herdr.AgentSettings) herdr.AgentLaunch {
 	models := l.Models
 	if len(models) == 0 {
@@ -97,20 +107,25 @@ func hdcClaudeModels(l herdr.AgentLaunch, st *herdr.AgentSettings) herdr.AgentLa
 	for _, t := range st.Aliases {
 		seen[strings.ToLower(t)] = true
 	}
+	builtIn := false
 	for _, m := range models {
-		if t, ok := st.Aliases[m.ID]; ok {
+		builtIn = builtIn || slices.ContainsFunc(herdr.ClaudeModelAliases, func(a struct{ Alias, Name string }) bool { return a.Alias == m.ID })
+		if t, ok := st.Aliases[m.ID]; ok && !strings.Contains(m.Label, " · ") {
 			m.Label = m.Name() + " → " + herdr.ModelDisplayName(t)
 		}
 		seen[strings.ToLower(m.ID)] = true
 		out = append(out, m)
 	}
 	for _, id := range st.Configured {
-		if seen[strings.ToLower(id)] || strings.ContainsAny(id, " \t") {
+		if !builtIn || seen[strings.ToLower(id)] || strings.ContainsAny(id, " \t") {
 			continue
 		}
 		seen[strings.ToLower(id)] = true
 		o := herdr.AgentModelOption{ID: id}
 		if n := herdr.ModelDisplayName(id); n != id {
+			if l.ListedVersion(id) != nil {
+				continue // the alias the host names by this version
+			}
 			o.Label = n
 		}
 		out = append(out, o)
@@ -154,11 +169,15 @@ func hdcCheckedModel(l herdr.AgentLaunch, st *herdr.AgentSettings, cur string, c
 		}
 	}
 	if claude {
+		aliased := slices.ContainsFunc(herdr.ClaudeModelAliases, func(a struct{ Alias, Name string }) bool { return strings.EqualFold(st.Aliases[a.Alias], cur) })
+		if m := l.ListedVersion(cur); m != nil && !aliased {
+			return m.ID
+		}
 		s := *st
 		s.Model = cur
 		for _, ch := range s.ModelChoices() {
 			if ch.Checked && ch.Argument != "" {
-				if m := l.Listed(ch.Argument); m != nil {
+				if m := l.Listed(ch.Argument); m != nil && (aliased || !m.RunsOther(cur)) {
 					return m.ID
 				}
 			}
@@ -167,10 +186,16 @@ func hdcCheckedModel(l herdr.AgentLaunch, st *herdr.AgentSettings, cur string, c
 	return cur
 }
 
+// hdcDefaultEffort is what the host takes for no level: the model's own
+// default (OpenCode's session without a variant).
+const hdcDefaultEffort = "default"
+
 // hdcModelPickers draws the running chat's pickers for any agent with an
 // in-session model-switch capability (Claude Code, Codex, agy, pi, omp, grok;
-// Discord: Taichi94); false for any other, whose chip stays hdcComposerInfo's.
-// While the agent works (onModel nil) the chips still name its model, and take no click.
+// Discord: Taichi94; OpenCode where the host switches it, X: @elespitter);
+// false for any other, whose chip stays hdcComposerInfo's. While the agent
+// works the chips still name its model, and take no click. onModel is the
+// agent's own model screen, nil for one that has none in its "/" list.
 func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d *hdcDraft, pane herdr.ChatPane, st *herdr.AgentSettings,
 	onModel, onCompact func(), onSent func(string)) bool {
 	agent := herdr.SlashAgent(pane.Agent, pane.SessionAgent)
@@ -187,16 +212,24 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 	}
 	a.hdcFetchModels(ps, d, agent, cwd)
 	opts := d.picker.opts
+	if spec.HostSwitches && !opts.Switch {
+		return false // the host can't switch it (OpenCode 1, an older Alma)
+	}
 	// The transcript's model and effort (before a reply, what the session
 	// was started with), else what the agent's config starts it on. Apply
 	// optimistic pendingModel/pendingEffort for up to 10s so the chips reflect
 	// a switch immediately before the next transcript poll.
 	cur := st.CurrentModel()
-	if cur == "" {
+	known := cur != ""
+	switch {
+	case !known:
 		cur = opts.CurrentModel
+	case spec.HostSwitches && st.ModelProvider != "":
+		cur = st.ModelProvider + "/" + cur // two providers may have the same model
 	}
 	effort := st.CurrentEffort()
-	if effort == "" {
+	// OpenCode's session says when it is on no level: its model's default.
+	if effort == "" && !(spec.HostSwitches && known) {
 		effort = opts.StartEffort(cur, "")
 	}
 	if !d.picker.pendingAt.IsZero() && time.Since(d.picker.pendingAt) < 10*time.Second {
@@ -211,10 +244,14 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 			}
 		}
 		if d.picker.pendingEffort != "" {
-			if effort != "" && strings.EqualFold(effort, d.picker.pendingEffort) {
+			want := d.picker.pendingEffort
+			if want == hdcDefaultEffort {
+				want = ""
+			}
+			if strings.EqualFold(effort, want) {
 				d.picker.pendingEffort = ""
 			} else {
-				effort = d.picker.pendingEffort
+				effort = want
 			}
 		}
 	} else {
@@ -226,10 +263,14 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 		title = i18n.T("herdr.info.model", "Model: {{model}}", "model", cur)
 	}
 	v := hdsPickerView{
-		agent: herdr.AgentKind(agent), model: cur, effort: effort, busy: onModel == nil,
+		agent: herdr.AgentKind(agent), model: cur, effort: effort, busy: hdcPaneBusy(pane), defaultLevel: spec.HostSwitches,
 		modelTitle: title, fallback: i18n.T("herdr.info.modelSection", "Model"),
 	}
 	pickEffort := func(lv string) {
+		name := hdsEffortName(lv)
+		if lv == "" { // the Default row
+			lv, name = hdcDefaultEffort, i18n.T("herdr.launch.defaultEffort", "Default")
+		}
 		cmd := spec.EffortCommand(lv)
 		a.hdcPrompt(ps, cmd, false, func(err error) {
 			if err != nil {
@@ -239,7 +280,7 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 			d.picker.pendingEffort = lv
 			d.picker.pendingAt = time.Now()
 			onSent(cmd)
-			a.showToast(i18n.T("herdr.info.effortSwitched", "Thinking: {{level}}", "level", hdsEffortName(lv)))
+			a.showToast(i18n.T("herdr.info.effortSwitched", "Thinking: {{level}}", "level", name))
 		})
 	}
 	pickModel := func(id string) {
@@ -315,8 +356,11 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 			v.actions = append(v.actions, hdsPickerAction{key: "more", label: i18n.T("herdr.info.moreModels", "More in Codex…"), icon: hdciSquareTerminal, do: onModel})
 		}
 	default:
-		// Unified native scrollable/searchable model & thinking picker for pi, omp, grok.
+		// Unified native scrollable/searchable model & thinking picker for pi, omp, grok, OpenCode.
 		v.opts = opts
+		if spec.HostSwitches && known && opts.Listed(cur) == nil && d.picker.pendingModel == "" {
+			v.model = st.CurrentModel() // the chip has room for its name only
+		}
 		v.checked = hdcCheckedModel(opts, st, cur, false)
 		v.levels = opts.Levels(v.checked, spec.DefaultEfforts)
 		v.setModel = pickModel

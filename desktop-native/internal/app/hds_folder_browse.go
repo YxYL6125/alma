@@ -21,6 +21,7 @@ import (
 // hdsBrowse is the browser's state while the dialog shows it.
 type hdsBrowse struct {
 	open    bool
+	machine string // the ssh computer whose folders these are; "" is st's own
 	path    string // the folder listed
 	parent  string // "" at the top of the disk
 	home    string
@@ -68,12 +69,16 @@ func hdsDirsError(r herdr.Response, j map[string]any, fallback string) error {
 }
 
 // hdsListFolders asks the computer behind st for dir's subfolders ("" is
-// its home folder).
-func hdsListFolders(ctx context.Context, st *herdr.Store, dir string) (hdsFolderListing, error) {
+// its home folder), or machine's, one of its ssh computers.
+func hdsListFolders(ctx context.Context, st *herdr.Store, machine, dir string) (hdsFolderListing, error) {
 	if hdsListFoldersHook != nil {
 		return hdsListFoldersHook(dir)
 	}
-	r, err := st.Backend.Get(ctx, "/api/herdr/dirs?path="+url.QueryEscape(dir))
+	at := "/api/herdr/dirs?path=" + url.QueryEscape(dir)
+	if machine != "" {
+		at = "/api/herdr/machine/dirs?machine=" + url.QueryEscape(machine) + "&path=" + url.QueryEscape(dir)
+	}
+	r, err := st.Backend.Get(ctx, at)
 	if err != nil {
 		return hdsFolderListing{}, err
 	}
@@ -100,12 +105,16 @@ func hdsListFolders(ctx context.Context, st *herdr.Store, dir string) (hdsFolder
 	return out, nil
 }
 
-// hdsMakeFolder makes name in dir on the computer behind st.
-func hdsMakeFolder(ctx context.Context, st *herdr.Store, dir, name string) error {
+// hdsMakeFolder makes name in dir on the computer behind st, or on machine.
+func hdsMakeFolder(ctx context.Context, st *herdr.Store, machine, dir, name string) error {
 	if hdsMakeFolderHook != nil {
 		return hdsMakeFolderHook(dir, name)
 	}
-	r, err := st.Backend.Post(ctx, "/api/herdr/dirs", map[string]any{"path": dir, "name": name})
+	at, body := "/api/herdr/dirs", map[string]any{"path": dir, "name": name}
+	if machine != "" {
+		at, body["machine"] = "/api/herdr/machine/dirs", machine
+	}
+	r, err := st.Backend.Post(ctx, at, body)
 	if err != nil {
 		return err
 	}
@@ -141,12 +150,13 @@ func (a *App) hdsBrowseLoad(st *herdr.Store, dir, sel string, orHome bool) {
 		return
 	}
 	b.loading, b.err = true, ""
+	machine := b.machine
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 		defer cancel()
-		l, err := hdsListFolders(ctx, st, dir)
+		l, err := hdsListFolders(ctx, st, machine, dir)
 		if err != nil && orHome && dir != "" {
-			l, err = hdsListFolders(ctx, st, "")
+			l, err = hdsListFolders(ctx, st, machine, "")
 		}
 		a.update(func() {
 			if b.seq != seq {
@@ -169,7 +179,7 @@ func (a *App) hdsBrowseLoad(st *herdr.Store, dir, sel string, orHome bool) {
 // hdsOpenBrowse shows the browser at the folder typed so far, or home.
 func (a *App) hdsOpenBrowse(st *herdr.Store) {
 	b := &a.hds.browse
-	*b = hdsBrowse{open: true, seq: b.seq}
+	*b = hdsBrowse{open: true, seq: b.seq, machine: a.hds.newWsMachine}
 	a.hdsBrowseTo(st, strings.TrimSpace(a.hds.newWsFolder), "")
 }
 
@@ -202,6 +212,20 @@ func hdsDriveName(p string) string {
 		return strings.ToUpper(p[:2])
 	}
 	return strings.TrimRight(p, `\`)
+}
+
+// hdsDriveLabel is how a drive's name reads in the list and the path bar: a
+// WSL distro's top, \\wsl.localhost\Ubuntu, is Ubuntu (WSL); the rest as is.
+func hdsDriveLabel(name string) string {
+	low := strings.ToLower(name)
+	for _, host := range []string{`\\wsl.localhost\`, `\\wsl$\`} {
+		if strings.HasPrefix(low, host) {
+			if distro := strings.Trim(name[len(host):], `\`); distro != "" && !strings.Contains(distro, `\`) {
+				return distro + " (WSL)"
+			}
+		}
+	}
+	return name
 }
 
 func hdsDriveNames(drives []string) []string {
@@ -263,11 +287,11 @@ func (a *App) hdsFinishNewFolder(st *herdr.Store) {
 		return
 	}
 	b.newBusy, b.newErr = true, ""
-	dir, seq := b.path, b.seq
+	dir, seq, machine := b.path, b.seq, b.machine
 	go func() {
 		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
 		defer cancel()
-		err := hdsMakeFolder(ctx, st, dir, name)
+		err := hdsMakeFolder(ctx, st, machine, dir, name)
 		a.update(func() {
 			b.newBusy = false
 			if b.seq != seq || b.path != dir {
@@ -316,14 +340,12 @@ func hdsCrumbs(p, home string) []hdsCrumb {
 		rest = strings.TrimPrefix(p[len(home):], sep)
 		p = home
 	} else {
-		// The disk's top: "/" or "C:\".
+		// The disk's top: "/", "C:\", or a share's, "\\host\share\".
 		top := sep
 		if sep == `\` {
-			if i := strings.Index(p, `\`); i >= 0 {
-				top = p[:i+1]
-			}
+			top = hdsWinTop(p)
 		}
-		out = append(out, hdsCrumb{strings.TrimSuffix(top, `\`), top})
+		out = append(out, hdsCrumb{hdsDriveLabel(strings.TrimSuffix(top, `\`)), top})
 		rest = strings.TrimPrefix(p, top)
 		p = top
 	}
@@ -335,6 +357,22 @@ func hdsCrumbs(p, home string) []hdsCrumb {
 		out = append(out, hdsCrumb{name, p})
 	}
 	return out
+}
+
+// hdsWinTop is the top of the Windows disk or share p is on.
+func hdsWinTop(p string) string {
+	from, names := 0, 1
+	if strings.HasPrefix(p, `\\`) {
+		from, names = 2, 2
+	}
+	for i := from; i < len(p); i++ {
+		if p[i] == '\\' {
+			if names--; names == 0 {
+				return p[:i+1]
+			}
+		}
+	}
+	return p
 }
 
 // hdsBrowseCrumbs is the path bar's steps: on a Windows computer the
@@ -458,7 +496,11 @@ func (a *App) hdsBrowseBody(c *ui.Context, p *theme.Palette, st *herdr.Store, ch
 			for _, name := range shown {
 				name := name
 				on := b.sel == name
-				row := ui.ButtonBase(c.Key("dir:"+name)).FillWidth().Height(26).Gap(6.5).Radius(radiusMd).Padding(0, 6.5).AlignItems(ui.Center).Label(name)
+				label := name
+				if b.atDrives {
+					label = hdsDriveLabel(name)
+				}
+				row := ui.ButtonBase(c.Key("dir:"+name)).FillWidth().Height(26).Gap(6.5).Radius(radiusMd).Padding(0, 6.5).AlignItems(ui.Center).Label(label)
 				fg, icon := p.Foreground, p.MutedForeground
 				switch {
 				case on:
@@ -469,7 +511,7 @@ func (a *App) hdsBrowseBody(c *ui.Context, p *theme.Palette, st *herdr.Store, ch
 				}
 				row.Children(func() {
 					ui.Icon(c, apIFolder).Size(13, 13).Shrink(0).TextColor(icon)
-					ui.Text(c, name).Grow(1).Shrink(1).MinWidth(0).FontSize(textSm).LineHeight(lhSm).
+					ui.Text(c, label).Grow(1).Shrink(1).MinWidth(0).FontSize(textSm).LineHeight(lhSm).
 						TextColor(fg).TextAlign(ui.Start).MaxLines(1).Ellipsis("…")
 					ui.Icon(c, apIChevronRight).Size(11.375, 11.375).Shrink(0).TextColor(icon.Alpha(0.7))
 				})

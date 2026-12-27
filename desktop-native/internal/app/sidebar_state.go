@@ -22,8 +22,10 @@ type sbState struct {
 	bg     bgRunShelf               // ux_bg_runs.go: tucked metadata.personalRun sessions
 	foot   map[sbFootKey]*sbFootFit // sx_sidebar.go: the footers' pills, icons alone when they do not fit
 	footIn *sbFootFit
-	fresh  map[string]bool // sb_fresh.go: chats made by a project's +, untouched so far
-	inited bool
+	quota     quotaGlance     // quota_glance.go: what is left on each account, in the foot
+	fresh     map[string]bool // sb_fresh.go: chats made by a project's +, untouched so far
+	freshGone []string        // sb_fresh.go: untouched chats left mid-list, removed right after the list builds
+	inited    bool
 
 	toolGrants map[string]bool // chat_grants.go: chats with "Allow in This Chat" standing
 
@@ -69,6 +71,7 @@ type sbState struct {
 	projIdleShown bool             // the empty projects' fold is open (ux25_idleproj.go)
 	// revealID is a thread to show in the Projects tree on the next build (sb_reveal.go).
 	revealID     string
+	revealProj   string // the same for a project's header, by id
 	pinnedClosed bool
 	projKey      sbProjKey
 	projItems    []sbProjItem
@@ -144,8 +147,10 @@ type sbState struct {
 	// The rows' motion: ghosts, stagger, fades, the highlight.
 	mo sbMotion
 
-	// Selection mode's Shift-click anchor.
-	lastSel int
+	// Selection mode's Shift-click anchor and Cmd-click guard.
+	selAnchor          any
+	selFromX, selFromY float32
+	selFromAt          time.Time
 	// The double-click rename guard: the row a first click activated.
 	clickID string
 	clickAt time.Time
@@ -197,7 +202,6 @@ func (a *App) sbInit() {
 	s.projRevealed = map[string]bool{}
 	s.gtdOpen = map[string]bool{}
 	s.gtdMore = map[string]bool{}
-	s.lastSel = -1
 	s.extSeen = a.showExternal
 	// The renderer's lists are virtualized by scrollTop: rows coming or
 	// going above leave the offset where it is (a new chat shows at the
@@ -533,7 +537,10 @@ func sbWorkspaceEvent(t string) bool {
 	return false
 }
 
-func (a *App) sbFetchWorkspaces() {
+func (a *App) sbFetchWorkspaces() { a.sbFetchWorkspacesThen(nil) }
+
+// sbFetchWorkspacesThen runs then, when given, once the list has come.
+func (a *App) sbFetchWorkspacesThen(then func()) {
 	c := a.client
 	if c == nil {
 		return
@@ -556,6 +563,9 @@ func (a *App) sbFetchWorkspaces() {
 			a.openPath.wsAsking = false
 			a.openPath.mu.Unlock()
 			a.openPathFlush()
+			if then != nil {
+				then()
+			}
 		})
 	}()
 }
@@ -578,6 +588,7 @@ type sbMeta struct {
 
 	hasTeamChannel      bool
 	hasBotLane          bool // a bot room member's hidden thread
+	hasAgentSide        bool // a side chat about a coding agent's session
 	isCronTruthy        bool
 	hasPersonalRun      bool
 	personalRunFollowUp bool
@@ -624,6 +635,7 @@ func sbThreadMeta(t *api.Thread) sbMeta {
 		ShowHiddenFiles bool            `json:"showHiddenFiles"`
 		TeamChannel     json.RawMessage `json:"teamChannel"`
 		BotLane         json.RawMessage `json:"botLane"`
+		SideChat        json.RawMessage `json:"sideChat"`
 		PersonalRun     json.RawMessage `json:"personalRun"`
 		SnoozedUntil    string          `json:"snoozedUntil"`
 		SnoozeReason    string          `json:"snoozeReason"`
@@ -673,6 +685,9 @@ func sbThreadMeta(t *api.Thread) sbMeta {
 		}
 		if bl := bytes.TrimSpace(raw.BotLane); len(bl) > 0 && !bytes.Equal(bl, jsonNullBytes) {
 			m.hasBotLane = true
+		}
+		if sc := bytes.TrimSpace(raw.SideChat); len(sc) > 0 && !bytes.Equal(sc, jsonNullBytes) {
+			m.hasAgentSide = true
 		}
 		if prRaw := bytes.TrimSpace(raw.PersonalRun); len(prRaw) > 0 &&
 			!bytes.Equal(prRaw, jsonNullBytes) &&

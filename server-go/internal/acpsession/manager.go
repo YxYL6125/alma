@@ -118,6 +118,15 @@ type Session struct {
 	// ctxUsed is the agent's last usage_update.used (g_compactguard.go).
 	ctxUsed   int
 	ctxUsedOK bool
+	// liveCtxUsed is the latest matching main-session usage_update.used (never a child's).
+	liveCtxUsed int
+}
+
+// LiveContextUsed returns the latest matching main-session usage_update.used.
+func (s *Session) LiveContextUsed() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.liveCtxUsed
 }
 
 // CurrentModelID is Alma's id of the model the session runs.
@@ -282,6 +291,10 @@ func (c SessionConfig) sameAgent(o SessionConfig) bool {
 		strings.Join(c.AdditionalDirectories, "\x00") == strings.Join(o.AdditionalDirectories, "\x00")
 }
 
+// stoppedPromptWait is how long a turn sent after Stop waits for the stopped
+// prompt to end in the agent before a fresh agent takes over.
+var stoppedPromptWait = 3 * time.Second
+
 // GetOrCreate is getOrCreateSession: the thread's agent for providerID,
 // reused unless its cwd or API-provider env changed.
 func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*Session, error) {
@@ -298,11 +311,12 @@ func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*
 			cfg.CompactionMark = pre.Config.CompactionMark
 		}
 	}
-	var claudeEnv map[string]string
-	if pre == nil || !pre.Config.sameAgent(cfg) || pre.secretsStamp != stamp {
-		claudeEnv = m.d.ClaudeExecutableEnv(cfg.Command, cfg.Args, cfg.APIProviderEnv)
+	// Send right after Stop: the agent is most often still ending the stopped
+	// prompt. Replacing it at once lost its context, its cache and its
+	// background tasks, so it gets a moment first.
+	if pre != nil && pre.Guard != nil && pre.secretsStamp == stamp && pre.Config.sameAgent(cfg) {
+		pre.Guard.waitCancelled(stoppedPromptWait)
 	}
-
 	m.mu.Lock()
 	if ex := m.sessions[key]; ex != nil {
 		secretsChanged := ex.secretsStamp != stamp
@@ -312,7 +326,10 @@ func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*
 		// Alma compacted the thread since the agent started: the agent's own
 		// history is the one that was too long.
 		compacted := ex.Config.CompactionMark != cfg.CompactionMark
-		if ex.Config.sameAgent(cfg) && !secretsChanged && !overWindow && !compacted {
+		stopping := ex.Guard != nil && ex.Guard.cancelledInflight()
+		agent, isModel := ex.Agent.(*ModelAgent)
+		disconnected := isModel && agent.disconnected()
+		if ex.Config.sameAgent(cfg) && !secretsChanged && !overWindow && !compacted && !stopping && !disconnected {
 			ex.mu.Lock()
 			ex.lastActiveAt = m.d.Now()
 			ex.mu.Unlock()
@@ -326,6 +343,12 @@ func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*
 		if compacted {
 			m.d.Log("[ACP] Alma compacted the thread; starting a fresh session with the compacted history (%s)", key)
 		}
+		if stopping {
+			m.d.Log("[ACP] The stopped prompt is still running in the agent; starting a fresh one (%s)", key)
+		}
+		if disconnected {
+			m.d.Log("[ACP] The agent's connection is closed; starting it again (%s)", key)
+		}
 		if secretsChanged {
 			m.d.Log("[ACP] Injected secrets changed, recreating session (%s)", key)
 		}
@@ -333,9 +356,9 @@ func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*
 			m.d.Log("[ACP] CWD or API provider env changed, recreating session (%s)", key)
 		}
 		m.dropLocked(key, ex)
+		m.d.RemoveTurnFile(ex.TurnFile)
 		m.mu.Unlock()
 		m.disposeSession(ex, false)
-		m.d.RemoveTurnFile(ex.TurnFile)
 	} else {
 		m.mu.Unlock()
 	}
@@ -349,7 +372,7 @@ func (m *Manager) GetOrCreate(threadID, providerID string, cfg SessionConfig) (*
 	for k, v := range m.d.Host.BuildAcpEnv(cfg.Command, cfg.APIProviderEnv, cfg.Args) {
 		env[k] = v
 	}
-	for k, v := range claudeEnv {
+	for k, v := range m.d.ClaudeExecutableEnv(cfg.Command, cfg.Args, cfg.APIProviderEnv) {
 		env[k] = v
 	}
 	alma := cfg.RequestThreadID
@@ -408,6 +431,12 @@ func (m *Manager) RecordLinkedProviderModels(linkedID, targetModelID string, pas
 
 // Prompt runs one prompt turn under the Stop guard (guardAcpModel).
 func (m *Manager) Prompt(ctx context.Context, s *Session, sessionID string, prompt func() (any, error)) (any, error) {
+	m.mu.Lock()
+	current := s != nil && m.sessions[s.Key] == s
+	m.mu.Unlock()
+	if !current {
+		return nil, context.Canceled
+	}
 	var tid, mid string
 	if m.d.TurnContext != nil {
 		tid, mid = m.d.TurnContext(ctx)
@@ -421,6 +450,11 @@ func (m *Manager) Prompt(ctx context.Context, s *Session, sessionID string, prom
 func (m *Manager) hooks(s *Session) TurnHooks {
 	return TurnHooks{
 		OnPromptStart: func() {
+			m.mu.Lock()
+			if m.sessions[s.Key] != s {
+				m.mu.Unlock()
+				return
+			}
 			s.mu.Lock()
 			s.activePrompts++
 			s.lastActiveAt = m.d.Now()
@@ -440,6 +474,7 @@ func (m *Manager) hooks(s *Session) TurnHooks {
 			}
 			s.mu.Unlock()
 			m.d.WriteTurnState(s.TurnFile, TurnStateFor(s.AlmaThreadID, tid, mid))
+			m.mu.Unlock()
 			go func() {
 				r.tree = m.readAgentTree(s)
 				close(r.done)
@@ -455,7 +490,11 @@ func (m *Manager) hooks(s *Session) TurnHooks {
 			}
 			s.mu.Unlock()
 			if done {
-				m.d.WriteTurnState(s.TurnFile, TurnState{ThreadID: s.AlmaThreadID})
+				m.mu.Lock()
+				if m.sessions[s.Key] == s {
+					m.d.WriteTurnState(s.TurnFile, TurnState{ThreadID: s.AlmaThreadID})
+				}
+				m.mu.Unlock()
 			}
 			m.ReapIdle(m.d.Now())
 		},
@@ -640,10 +679,14 @@ func (m *Manager) disposeSession(s *Session, immediate bool) {
 
 func (m *Manager) dispose(s *Session, immediate bool) {
 	m.mu.Lock()
+	if m.sessions[s.Key] != s {
+		m.mu.Unlock()
+		return
+	}
 	m.dropLocked(s.Key, s)
+	m.d.RemoveTurnFile(s.TurnFile)
 	m.mu.Unlock()
 	m.disposeSession(s, immediate)
-	m.d.RemoveTurnFile(s.TurnFile)
 }
 
 func (m *Manager) ensureReaper() {
@@ -872,6 +915,7 @@ func (m *Manager) Get(threadID, providerID string) *Session {
 	defer m.mu.Unlock()
 	return m.sessions[SessionKey(threadID, providerID)]
 }
+
 // CancelForSteer sends a soft session/cancel to any active session for
 // threadID that has a prompt in flight, without disposing the agent if it
 // ignores cancellation.

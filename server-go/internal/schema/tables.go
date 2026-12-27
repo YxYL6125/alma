@@ -7,12 +7,13 @@
 package schema
 
 import (
-	"regexp"
 	"strings"
+
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 // /["']?chat_messages_old["']?/g
-var chatMessagesOldRe = regexp.MustCompile(`["']?chat_messages_old["']?`)
+var chatMessagesOldRe = lazyre.New(`["']?chat_messages_old["']?`)
 
 func (m *migrator) createTables() {
 	createThreadsTable := `
@@ -1743,6 +1744,11 @@ func (m *migrator) createTables() {
 	// Migration: a chat that /continue attached to a desktop thread (channel-continue.ts)
 	m.try(func() {
 		m.must(`ALTER TABLE channel_mappings ADD COLUMN attached INTEGER NOT NULL DEFAULT 0`)
+	})
+	// column already exists
+	// Migration: the order the user arranged the bots in (null = never arranged)
+	m.try(func() {
+		m.must(`ALTER TABLE bots ADD COLUMN sort_order INTEGER`)
 	})
 	// column already exists
 }

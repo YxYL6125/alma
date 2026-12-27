@@ -22,7 +22,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,6 +29,7 @@ import (
 
 	"github.com/yetone/alma/server-go/internal/gitargs"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 )
 
 const (
@@ -44,6 +44,9 @@ const (
 	checkpointCoalesceMS = 1_500
 	// A folder that wasn't a worktree may become one: look again after this.
 	checkpointRetryRepo = 60 * time.Second
+	// A shadow index's lock older than this is nobody's: no git of ours lives
+	// longer than checkpointGitTimeout.
+	checkpointStaleLock = 2 * checkpointGitTimeout
 	maxCheckpointRepos  = 256
 	maxCheckpointLast   = 64
 )
@@ -270,7 +273,7 @@ func (c *Checkpoints) Restore(ctx context.Context, cwd, tree string) (changes Ch
 
 // numstatLine is a line of diff-tree --numstat (a JavaScript dot: no line
 // ends of any kind).
-var numstatLine = regexp.MustCompile("^(\\d+|-)\t(\\d+|-)\t([^\n\r  ]+)$")
+var numstatLine = lazyre.New("^(\\d+|-)\t(\\d+|-)\t([^\n\r  ]+)$")
 
 func (c *Checkpoints) diff(ctx context.Context, repo *checkpointRepo, from, to string) (CheckpointChanges, error) {
 	ch := CheckpointChanges{Paths: []string{}}
@@ -315,11 +318,11 @@ func (c *Checkpoints) serial(root string) func() {
 }
 
 // excludeSpecial is the characters a gitignore pattern needs escaped.
-var excludeSpecial = regexp.MustCompile(`([*?\[\\!#])`)
+var excludeSpecial = lazyre.New(`([*?\[\\!#])`)
 
-var addVanished = regexp.MustCompile(`(?i)unable to (stat|index)|No such file`)
+var addVanished = lazyre.New(`(?i)unable to (stat|index)|No such file`)
 
-var treeHash = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+var treeHash = lazyre.New(`^[0-9a-f]{40,64}$`)
 
 func (c *Checkpoints) take(ctx context.Context, repo *checkpointRepo, log bool) (*Checkpoint, error) {
 	env := checkpointEnv(repo)
@@ -347,6 +350,7 @@ func (c *Checkpoints) take(ctx context.Context, repo *checkpointRepo, log bool) 
 			return nil, err
 		}
 	}
+	dropStaleLock(repo)
 	if _, err := c.git(ctx, []string{"add", "-A", "--ignore-errors", "--", "."}, repo.root, env); err != nil {
 		// A file that vanished between the listing and the add: what was
 		// added still counts.
@@ -369,6 +373,16 @@ func (c *Checkpoints) take(ctx context.Context, repo *checkpointRepo, log bool) 
 		}
 	}
 	return cp, nil
+}
+
+// dropStaleLock removes the index lock of a git that was killed at work (its
+// timeout, Alma quitting, the Mac going down). Git never does: every later
+// snapshot of the worktree failed on it (postmortem 543).
+func dropStaleLock(repo *checkpointRepo) {
+	lock := filepath.Join(repo.shadow, "index.lock")
+	if st, err := os.Stat(lock); err == nil && time.Since(st.ModTime()) > checkpointStaleLock {
+		os.Remove(lock) //nolint:errcheck
+	}
 }
 
 func appendFile(file, text string) error {

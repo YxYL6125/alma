@@ -24,8 +24,8 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
-	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -35,7 +35,9 @@ import (
 	"github.com/yetone/alma/server-go/internal/fsbrowse"
 	"github.com/yetone/alma/server-go/internal/httpx"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
 	"github.com/yetone/alma/server-go/internal/nodepath"
+	"github.com/yetone/alma/server-go/internal/workspaces"
 )
 
 const dirsWin = runtime.GOOS == "windows"
@@ -93,7 +95,7 @@ func (e *dirsErr) write(w http.ResponseWriter, r *http.Request) {
 type folderListing struct {
 	path, parent, home string
 	dirs               []string
-	drives             []string // Windows only, as C:\
+	drives             []string // Windows only, as C:\, then WSL's distros, as \\wsl.localhost\Ubuntu\
 }
 
 func (l *folderListing) object() *jsonx.Object {
@@ -210,7 +212,7 @@ func direntKind(e fs.DirEntry) (dir, link bool) {
 
 // windowsHidden are Windows' folders at the top of a disk that Explorer
 // hides.
-var windowsHidden = regexp.MustCompile(`(?i)^(\$|System Volume Information$|Config\.Msi$)`)
+var windowsHidden = lazyre.New(`(?i)^(\$|System Volume Information$|Config\.Msi$)`)
 
 // legacyJunction tells the profile's old names kept as junctions
 // (Application Data, NetHood, Recent...), which lead into the profile's
@@ -276,10 +278,13 @@ func listFolders(dir string, hidden bool, home string) (*folderListing, *dirsErr
 		l.parent = up
 	}
 	if dirsWin {
-		l.drives = windowsDrives()
+		l.drives = append(slices.Clone(windowsDrives()), wslDrives()...)
 	}
 	return l, nil
 }
+
+// wslDrives is the WSL distros a listing names after the drives (Discord: Ray).
+var wslDrives = func() []string { return workspaces.WslRoots(2 * time.Second) }
 
 // drivesProbe is windowsDrives' stat of a drive's top; drivesWait how
 // long one may take before the drive is left out (a network drive that
@@ -335,7 +340,7 @@ func windowsDrives() []string {
 	return drives
 }
 
-var badFolderName = regexp.MustCompile(`[/\\\x00]`)
+var badFolderName = lazyre.New(`[/\\\x00]`)
 
 // makeFolder makes name in dir (as listFolders reads it).
 func makeFolder(dir, name, home string) (string, *dirsErr) {

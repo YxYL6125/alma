@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +18,8 @@ import (
 	"github.com/yetone/alma/server-go/internal/cloudstt"
 	"github.com/yetone/alma/server-go/internal/feishu"
 	"github.com/yetone/alma/server-go/internal/jsonx"
+	"github.com/yetone/alma/server-go/internal/lazyre"
+	"github.com/yetone/alma/server-go/internal/memplatform"
 	"github.com/yetone/alma/server-go/internal/speechcfg"
 )
 
@@ -44,11 +45,9 @@ const (
 
 // knobs the tests shorten.
 var (
-	healthEvery  = healthCheckInterval
-	killGrace    = 3 * time.Second
-	whisperURL   = "https://api.openai.com/v1/audio/transcriptions"
-	selfieBinary = "/usr/local/bin/alma"
-	selfieWait   = 180 * time.Second
+	healthEvery = healthCheckInterval
+	killGrace   = 3 * time.Second
+	whisperURL  = "https://api.openai.com/v1/audio/transcriptions"
 )
 
 // logDir is os.tmpdir()/alma-logs.
@@ -305,7 +304,7 @@ func allowlistAllows(brand any, isGroup bool, chatID, userID string) bool {
 	return false
 }
 
-var mentionPlaceholder = regexp.MustCompile(`@_user_\d+|@_all`)
+var mentionPlaceholder = lazyre.New(`@_user_\d+|@_all`)
 
 // noteBlocked keeps the latest turned-away sender or group first, once each.
 func (t *transport) noteBlocked(kind, id string, e *event) {
@@ -759,7 +758,7 @@ func (t *transport) fetchAndHandle(ev *jsonx.Object, messageID string) {
 	t.handleMessageEvent(e)
 }
 
-var fileExtRe = regexp.MustCompile(`^[a-z0-9]{1,8}$`)
+var fileExtRe = lazyre.New(`^[a-z0-9]{1,8}$`)
 
 func undef(v any, present bool) string {
 	if !present {
@@ -935,7 +934,7 @@ func (t *transport) handleMessageEvent(e *event) {
 			t.mu.Unlock()
 			return
 		}
-		text = "[From: " + senderName + " [id:" + userID + "] [msg:" + messageID + "]] " + text
+		text = "[From: " + memplatform.SenderName(senderName) + " [id:" + userID + "] [msg:" + messageID + "]] " + text
 	} else {
 		text = "[msg:" + messageID + "] " + text
 	}
@@ -983,7 +982,7 @@ func (t *transport) handleMessageEvent(e *event) {
 	})
 }
 
-var cmdPrefixRe = regexp.MustCompile(`^\[.*?\]` + "[" + jsSpace + "]*")
+var cmdPrefixRe = lazyre.New(`^\[.*?\]` + "[" + jsSpace + "]*")
 
 func nullStr(p string) string {
 	if p == "" {

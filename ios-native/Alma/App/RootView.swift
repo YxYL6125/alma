@@ -49,6 +49,8 @@ struct RootView: View {
                 DevAnnotateSurface()
             } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "viewer" {
                 DevViewerSurface()
+            } else if ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "toolsheet" {
+                DevToolSheetSurface()
             } else if app.pairing != nil, let link = ProcessInfo.processInfo.environment["ALMA_DEV_OPEN_LINK"].flatMap(URL.init(string:)) {
                 DevOpenLinkSurface(link: link)
             } else if app.pairing != nil, ProcessInfo.processInfo.environment["ALMA_DEV_SCREEN"] == "computer" {
@@ -73,11 +75,11 @@ struct RootView: View {
             }
             #endif
         }
-        .foregroundStyle(Theme.Text.primary)
+        .pageInk(Theme.Text.primary)
         .background(Theme.Surface.background.ignoresSafeArea())
         // Above ThreadsView's per-computer identity, so a computer picked
         // in Settings switches under it and Settings stays where it was.
-        .sheet(isPresented: $app.settingsOpen) { SettingsView() }
+        .apartSheet(isPresented: $app.settingsOpen, stage: .settings) { SettingsView() }
         .overlay(alignment: .top) {
             ZStack(alignment: .top) {
                 ReconnectingNote()

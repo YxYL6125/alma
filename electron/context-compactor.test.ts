@@ -31,6 +31,7 @@ import {
     getBudgetAwareKeepIndex,
     getClearingAwareKeepIndex,
     getKeepIndexByTurns,
+    getRowsKeepIndex,
     firstToolCallIdOfKeptTail,
     keptAssistantStepCount,
     sendsNativeToolResultImages,
@@ -125,6 +126,32 @@ describe('getKeepIndexByTurns', () => {
 
         // All 8 messages are a single turn — keeping 1 turn keeps everything
         expect(getKeepIndexByTurns(messages, 1)).toBe(0);
+    });
+});
+
+describe('getRowsKeepIndex (Discord: krin)', () => {
+    const turns = (n: number, steps = 0) =>
+        Array.from({ length: n }, () => [{ role: 'user' }, { role: 'assistant' }, ...Array.from({ length: steps }, () => ({ role: 'tool' }))]).flat();
+
+    it('marks the rows of the turns the request left out, however many messages each took', () => {
+        // 5 turns of 5 messages each, split before the 4th; the rows are 2 a turn.
+        expect(getRowsKeepIndex([...turns(5), { role: 'user' }], [...turns(5, 3), { role: 'user' }], 15, 26)).toBe(6);
+    });
+
+    it('passes over a summary at the front of both lists', () => {
+        const summary = { role: 'user', content: '<context_summary>before</context_summary>' };
+        const row = { role: 'user', parts: [{ type: 'text', text: '<context_summary>before</context_summary>' }] };
+        expect(getRowsKeepIndex([row, ...turns(3)], [summary, ...turns(3)], 3, 7)).toBe(3);
+    });
+
+    it('does not count what the running turn added after the history', () => {
+        const sent = [...turns(4), { role: 'assistant' }, { role: 'user' }, { role: 'assistant' }];
+        expect(getRowsKeepIndex(turns(4), sent, 4, 8)).toBe(4);
+    });
+
+    it('marks the fewer rows when the lists do not hold the same turns', () => {
+        expect(getRowsKeepIndex(turns(3), turns(4), 4, 8)).toBe(2);
+        expect(getRowsKeepIndex(turns(5), turns(4), 4, 8)).toBe(4);
     });
 });
 
