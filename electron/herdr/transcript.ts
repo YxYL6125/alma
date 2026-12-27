@@ -18,7 +18,10 @@ export interface HerdrChatItem {
     text?: string;
     /** `teammate`: the agent-teams teammate that sent the message. */
     from?: string;
-    /** `teammate`: the sender's one-line summary of the message, if it gave one. */
+    /**
+     * `teammate`: the sender's one-line summary of the message, if it gave one.
+     * `notice` of a compaction: the summary the conversation goes on from.
+     */
     summary?: string;
     images?: HerdrChatImage[];
     tool?: HerdrChatTool;
@@ -142,6 +145,7 @@ export class HerdrTranscript {
             // times, for every pane of a computer watched through the relay)
             // send up to 2 MB of history each.
             let chunk = Math.min(2 * MB, Math.max(64 * 1024, want * 8 * 1024));
+            let whole = false;
             for (;;) {
                 let start = Math.max(0, end - chunk);
                 let buf = readAt(fd, start, end - start);
@@ -162,12 +166,33 @@ export class HerdrTranscript {
                     if (page) return page;
                 }
                 if (start === 0 && this.format === 'agy') items.unshift(...this.agyHead());
-                if (items.length >= want || start === 0 || chunk >= 256 * MB) return { items, start, end };
+                // Once: a record that names no summary here won't further back either.
+                const cut: boolean = !whole && start > 0 && this.codexCutSummary(items);
+                whole ||= cut;
+                if ((items.length >= want && !cut) || start === 0 || chunk >= 256 * MB) return { items, start, end };
                 chunk *= 4;
             }
         } finally {
             fs.closeSync(fd);
         }
+    }
+
+    /**
+     * Whether a window may start between a compaction's summary and its
+     * record: the page before would show the summary as a reply.
+     */
+    private codexCutSummary(items: HerdrChatItem[]): boolean {
+        const first = items[0];
+        return this.format === 'codex' && first?.kind === 'notice' && !!first.summary && first.id.startsWith('codex-');
+    }
+
+    /**
+     * Seeds a live read with the last thing said in the items before it: a
+     * summary written there may be told from a reply only by a line to come.
+     */
+    keepSaid(tools: Map<string, HerdrChatItem>, items: HerdrChatItem[]): void {
+        const said = this.format === 'codex' ? items.findLast(item => item.kind === 'assistant') : undefined;
+        if (said) tools.set(CODEX_SAID, said);
     }
 
     /**
@@ -271,7 +296,9 @@ export class HerdrTranscript {
         // those calls, as the live stream does.
         const tools = new Map<string, HerdrChatItem>();
         if (since > 0) {
-            for (const item of this.readBefore(since, 40).items) if (item.tool && !item.tool.done) tools.set(item.tool.id, item);
+            const before = this.readBefore(since, 40).items;
+            for (const item of before) if (item.tool && !item.tool.done) tools.set(item.tool.id, item);
+            this.keepSaid(tools, before);
         }
         // A rewind among the lines since, or an index-only rewind ceiling active
         // on this file: what the client holds is the abandoned branch, which
@@ -820,7 +847,7 @@ export class HerdrTranscript {
                     const content = this.resultContent(b.content);
                     const images = content.images;
                     const text = content.text || images.length || item.tool.name !== 'Bash' ? content.text : scriptedOutput(blocks, e.toolUseResult);
-                    item.tool.result = truncate(text, 6000) || undefined;
+                    item.tool.result = truncateResult(text, 6000) || undefined;
                     item.tool.result_images = images.length ? images : undefined;
                     item.tool.is_error = b.is_error || undefined;
                     item.tool.done = true;
@@ -984,7 +1011,7 @@ export class HerdrTranscript {
                         item.tool.input = trimInput(input);
                         if (!item.tool.summary) item.tool.summary = toolSummary(item.tool.name, item.tool.input ?? {}) || undefined;
                     }
-                    item.tool.result = truncate(piResultText(item.tool.name, texts.join('\n'), m.details, item.tool.input, Boolean(m.isError)), 6000) || undefined;
+                    item.tool.result = truncateResult(piResultText(item.tool.name, texts.join('\n'), m.details, item.tool.input, Boolean(m.isError)), 6000) || undefined;
                     item.tool.result_images = images.length ? images : undefined;
                     item.tool.is_error = m.isError || undefined;
                     item.tool.done = true;
@@ -1001,7 +1028,7 @@ export class HerdrTranscript {
                             name: 'Bash',
                             summary: toolSummary('Bash', { command: m.command ?? '' }) || undefined,
                             input: { command: m.command ?? '' },
-                            result: truncate((m.output ?? '').replace(RE_ANSI, ''), 6000) || undefined,
+                            result: truncateResult((m.output ?? '').replace(RE_ANSI, ''), 6000) || undefined,
                             is_error: (m.exitCode !== undefined && m.exitCode !== 0) || m.cancelled || undefined,
                             done: true,
                         },
@@ -1070,7 +1097,7 @@ export class HerdrTranscript {
             // Not every item carries an ID; the line itself is stable.
             const id = p.id || 'codex-' + crypto.createHash('sha1').update(line).digest('hex').slice(0, 16);
             if (e.type === 'compacted') {
-                out.push({ id, kind: 'notice', time, text: 'Context compacted' });
+                codexCompacted(id, time, typeof p.message === 'string' ? p.message : '', out, local, tools);
                 continue;
             }
             if (e.type === 'event_msg') {
@@ -1156,7 +1183,11 @@ export class HerdrTranscript {
                         // stream, but writes the raw markup into rollout `response_item` text.
                         const cleaned = stripCodexCitations(text).trim();
                         // The approval reviewer's verdict, wherever Codex wrote it.
-                        if (cleaned && !isGuardianAssessment(cleaned)) out.push({ id, kind: 'assistant', time, text: cleaned });
+                        if (cleaned && !isGuardianAssessment(cleaned)) {
+                            const item: HerdrChatItem = { id, kind: 'assistant', time, text: cleaned };
+                            local.set(CODEX_SAID, item);
+                            out.push(item);
+                        }
                     }
                     break;
                 }
@@ -1204,7 +1235,7 @@ export class HerdrTranscript {
                     const { text, images, failed } = this.codexOutput(p.output);
                     // A code-mode cell's output, under Codex's header.
                     const cell = codexCellOutput(text);
-                    item.tool.result = truncate(cell.text.replace(RE_ANSI, ''), 6000) || undefined;
+                    item.tool.result = truncateResult(cell.text.replace(RE_ANSI, ''), 6000) || undefined;
                     item.tool.result_images = images.length ? images : undefined;
                     item.tool.is_error = failed || cell.state === 'failed' || undefined;
                     item.tool.done = true;
@@ -1264,7 +1295,7 @@ export class HerdrTranscript {
         const output = typeof x.aggregated_output === 'string' ? x.aggregated_output : '';
         const exit = typeof x.exit_code === 'number' ? x.exit_code : null;
         const failed = x.status === 'failed' || x.status === 'declined' || (exit !== null && exit !== 0);
-        tool.result = truncate(output.replace(RE_ANSI, ''), 6000) || (failed && exit !== null ? `Exited (status ${exit})` : undefined);
+        tool.result = truncateResult(output.replace(RE_ANSI, ''), 6000) || (failed && exit !== null ? `Exited (status ${exit})` : undefined);
         tool.is_error = failed || undefined;
         tool.done = true;
         if (justification !== undefined)
@@ -1304,8 +1335,8 @@ export class HerdrTranscript {
         if (!item?.tool) return;
         const { text, images, failed } = this.codexOutput(p.output);
         const cell = codexCellOutput(text);
-        const result = truncate(cell.text.replace(RE_ANSI, '').trim(), 6000);
-        if (result) item.tool.result = item.tool.result ? truncate(`${item.tool.result}\n${result}`, 6000) : result;
+        const result = truncateResult(cell.text.replace(RE_ANSI, '').trim(), 6000);
+        if (result) item.tool.result = item.tool.result ? truncateResult(`${item.tool.result}\n${result}`, 6000) : result;
         if (images.length) item.tool.result_images = [...(item.tool.result_images ?? []), ...images];
         item.tool.is_error = failed || cell.state === 'failed' || item.tool.is_error || undefined;
         item.tool.done = true;
@@ -1362,7 +1393,7 @@ export class HerdrTranscript {
             // sandbox was refused, and says so below.
             const unrun = exit === undefined && r.output === undefined;
             if (unrun && item.tool.input?.justification !== undefined) continue;
-            item.tool.result = truncate((r.output ?? r.reason ?? '').replace(RE_ANSI, ''), 6000) || (exit ? `Exited (status ${exit})` : undefined);
+            item.tool.result = truncateResult((r.output ?? r.reason ?? '').replace(RE_ANSI, ''), 6000) || (exit ? `Exited (status ${exit})` : undefined);
             item.tool.is_error = (exit !== undefined && exit !== 0) || unrun || undefined;
             item.tool.done = true;
             touch(item);
@@ -1373,7 +1404,7 @@ export class HerdrTranscript {
             if (tool.done || tool.input?.justification === undefined) continue;
             tool.done = true;
             tool.is_error = true;
-            tool.result = truncate(cell.text.replace(RE_ANSI, ''), 6000) || undefined;
+            tool.result = truncateResult(cell.text.replace(RE_ANSI, ''), 6000) || undefined;
             touch(item);
             out.push({ id: `${tool.id}:declined`, kind: 'notice', time: item.time, text: `You declined Codex's request to run ${String(tool.input.command ?? '')}`.trim() });
         }
@@ -1460,7 +1491,7 @@ export class HerdrTranscript {
             id: taskId ?? '',
             name: typeof command === 'string' ? 'Bash' : (call?.name ?? 'Bash'),
             input: Object.keys(input).length ? input : undefined,
-            result: truncate(result, 6000) || undefined,
+            result: truncateResult(result, 6000) || undefined,
             done: true,
             started_at: call?.time,
         };
@@ -2054,6 +2085,46 @@ function isMachineMessage(text: string): boolean {
 const RE_SYSTEM_REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
 const RE_CODEX_MEM_CITATION = /<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>/g;
 
+/** Marks the last thing Codex said, by the key it has in the map of calls. */
+const CODEX_SAID = 'codex:said';
+
+/**
+ * A context's compaction. Done on the computer (any provider but OpenAI's own),
+ * it writes the summary the conversation goes on from as a reply like any
+ * other, then this record with the same text after a preface of Codex's. That
+ * reply becomes the marker, with the text inside, so pages of notes to itself
+ * aren't read as an answer (X: elespitter).
+ */
+function codexCompacted(
+    id: string,
+    time: string | undefined,
+    message: string,
+    out: HerdrChatItem[],
+    local: Map<string, HerdrChatItem>,
+    tools: Map<string, HerdrChatItem> | null
+): void {
+    const text = 'Context compacted';
+    let summary = stripCodexCitations(message).trim();
+    if (!summary) {
+        // Done by OpenAI's servers, which hand back no text.
+        out.push({ id, kind: 'notice', time, text });
+        return;
+    }
+    const said = local.get(CODEX_SAID) ?? tools?.get(CODEX_SAID);
+    if (said?.text && `\n${summary}`.endsWith(`\n${said.text}`)) {
+        const marker: HerdrChatItem = { id: said.id, kind: 'notice', time: said.time, summary: said.text, text };
+        const at = local.get(CODEX_SAID) === said ? out.lastIndexOf(said) : -1;
+        // Sent in an earlier read (-1): it goes out again under its id.
+        if (at >= 0) out[at] = marker;
+        else out.push(marker);
+        local.delete(CODEX_SAID);
+        tools?.delete(CODEX_SAID);
+        return;
+    }
+    if (summary.startsWith('Another language model started') && summary.includes('\n')) summary = summary.slice(summary.indexOf('\n') + 1).trim();
+    out.push({ id, kind: 'notice', time, summary, text });
+}
+
 /** Strip Codex's hidden memory-citation XML blocks from assistant rollout text. */
 export function stripCodexCitations(text: string): string {
     return text.replace(RE_CODEX_MEM_CITATION, '');
@@ -2484,6 +2555,28 @@ export function truncate(s: string, n: number): string {
     return s.slice(0, cut) + '\n…';
 }
 
+/** A line `alma send file|photo|widget …` prints in a herdr pane (bin/alma). */
+const RE_SENT_LINE = /^✅ Sent .+ to the user: (?:it shows in their Alma chat as a file they can open|their Alma chat draws it as a live widget)\.$/;
+
+/**
+ * truncate for what a call answered, keeping the lines `alma send` printed
+ * past the cut: the chats show a sent file from its line, and one sent at the
+ * end of a long build log was never shown.
+ */
+export function truncateResult(s: string, n: number): string {
+    const out = truncate(s, n);
+    if (out === s) return s;
+    const cut = out.length - 2;
+    // Half a line says nothing: from its start.
+    const rest = s.slice(s[cut] === '\n' ? cut : s.lastIndexOf('\n', cut - 1) + 1);
+    if (!rest.includes('✅ Sent ')) return out;
+    const sent = rest
+        .split('\n')
+        .map((line) => line.replace(/[ \t\r]+$/, ''))
+        .filter((line) => RE_SENT_LINE.test(line));
+    return [out, ...sent].join('\n');
+}
+
 interface PiContent {
     type?: string;
     text?: string;
@@ -2669,7 +2762,7 @@ export function parseAgy(
 function agyApplyGenericResult(item: HerdrChatItem, e: AgyStep): void {
     if (!item.tool) return;
     const result = agyResult(e.content ?? e.error ?? '');
-    item.tool.result = truncate(item.tool.name === AGY_ASK && e.status !== 'ERROR' ? agyAnswers(result, item.tool.input) : result, 6000) || undefined;
+    item.tool.result = truncateResult(item.tool.name === AGY_ASK && e.status !== 'ERROR' ? agyAnswers(result, item.tool.input) : result, 6000) || undefined;
     item.tool.is_error = e.status === 'ERROR' || undefined;
     item.tool.done = true;
 }
@@ -3844,6 +3937,8 @@ function codexWaitCell(args: string | undefined): string | undefined {
 
 interface CodexItem {
     type?: string;
+    /** Of a `compacted` record: the preface and the summary. */
+    message?: string;
     item?: CodexCommandExecution;
     id?: string;
     role?: string;

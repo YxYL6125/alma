@@ -3087,6 +3087,7 @@
             "deliverAlma": "结果留在任务所在的对话里。",
             "chatId": "聊天 ID",
             "noChats": "还没有聊天：先给机器人发一条消息，或直接填聊天 ID。",
+            "noPluginChats": "还没有允许任何聊天：先到 设置 → 渠道 允许一个。",
             "weixin": "微信",
             "saved": "已保存",
             "new": "新建任务",
@@ -4283,6 +4284,7 @@
             },
             "channels": "渠道",
             "channelsHint": "这些会话里的消息接着 Alma 里和它的主对话，换渠道也是同一段上下文。",
+            "pluginChatsHint": "插件渠道的会话单独成一段对话，不接它的主对话。",
             "unbind": "解除绑定",
             "noChannels": "还没有会话——先在 Telegram、Discord、飞书或微信里给机器人发条消息。",
             "bindById": "按会话 ID 添加…",
@@ -8121,7 +8123,8 @@
             "last": "上一场战役",
             "mvp": "MVP {{name}}",
             "retreat": "撤退",
-            "paused": "已暂停"
+            "paused": "已暂停",
+            "stopped": "已停止"
         },
         "role": {
             "cmd": "指挥官",
@@ -8277,6 +8280,9 @@
             "ignore": "不管"
         },
         "pause": "全队暂停",
+        "pauseTip": "各自做完手上这一步，然后等待。",
+        "stop": "全队停止",
+        "stopTip": "立刻结束所有人手上的工作，点「继续」之前谁都不会再动。",
         "resume": "继续",
         "ask": {
             "title": "请示",
@@ -8302,6 +8308,7 @@
             "reinforce": "增援 {{name}}",
             "withdraw": "已撤下",
             "paused": "全队已暂停",
+            "stopped": "全队已停止",
             "resumed": "全队继续推进",
             "failed": "结算：{{of}} 项目标里 {{n}} 项失败",
             "debrief": "结算"

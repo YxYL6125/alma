@@ -218,7 +218,7 @@ func TestArtHdGuardNewChatPreventsAutoTerminal(t *testing.T) {
 	artStatesMu.Unlock()
 	t.Cleanup(func() { artStatesMu.Lock(); delete(artHdStates, a); artStatesMu.Unlock() })
 
-	a.artHdGuardNewChat("hd:local:p1")
+	a.artHdGuardNewChat("hd:local:p1", true)
 	if dock.open {
 		t.Fatal("dock left open on Terminal after new chat handover")
 	}
@@ -233,7 +233,7 @@ func TestArtHdGuardNewChatPreventsAutoTerminal(t *testing.T) {
 	t.Cleanup(func() { hdcTestSelect = nil })
 
 	owner := artHdOwnerOf(selTerm)
-	a.artHdGuardNewChat(owner)
+	a.artHdGuardNewChat(owner, true)
 	a.artHdBind(owner)
 	deadline := time.Now().Add(3 * time.Second)
 	for dock.binding && time.Now().Before(deadline) {
@@ -254,7 +254,7 @@ func TestArtHdGuardNewChatPreventsAutoTerminal(t *testing.T) {
 	hdcTestSelect = func(*App) *hdcSel { return selFiles }
 
 	owner3 := artHdOwnerOf(selFiles)
-	a.artHdGuardNewChat(owner3)
+	a.artHdGuardNewChat(owner3, true)
 	a.artHdBind(owner3)
 	deadline = time.Now().Add(3 * time.Second)
 	for dock.binding && time.Now().Before(deadline) {

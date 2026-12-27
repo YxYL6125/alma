@@ -103,6 +103,8 @@ func n3bRowKeyPrefix(kb *strings.Builder, family string, size float32) {
 	kb.WriteByte(0)
 	kb.WriteString(itoa(int(math.Round(float64(size * 1000)))))
 	kb.WriteByte(0)
+	kb.WriteString(hdtFontGen())
+	kb.WriteByte(0)
 }
 
 // n3bTerminalText is TerminalText with no size or family given: in

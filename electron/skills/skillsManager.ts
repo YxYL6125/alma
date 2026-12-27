@@ -6,6 +6,7 @@ import { app } from '../headless/electron-shim';
 import { createHash } from 'crypto';
 import { parseFrontmatter } from './frontmatter-repair';
 import { agentPluginSkillDirs, agentPluginsDir } from '../agentPlugins';
+import { fileAnswers, folderAnswers } from '../folder-answers';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -159,6 +160,9 @@ export function platformSkillOffered(platform: string, arch: string): Record<str
 
 /** Skills that hand the work to other agents; a Task subagent is not offered them (subagentSplit). */
 export const HANDOFF_SKILLS: ReadonlySet<string> = new Set(['herdr', 'lead', 'legion', 'board']);
+
+/** How long a skill folder may take to answer (folder-answers.ts). */
+const SKILL_WAIT_MS = 3000;
 
 class SkillsManager {
     private skills: Map<string, Skill> = new Map();
@@ -406,6 +410,9 @@ class SkillsManager {
         } catch {
             return skills;
         }
+        // A folder macOS holds back until somebody answers its question is left
+        // out: reading it would never return, and no chat would (postmortem 691).
+        if (depth === 0 && !(await folderAnswers(dirPath, SKILL_WAIT_MS))) return skills;
 
         try {
             const entries = await fsp.readdir(dirPath, { withFileTypes: true });
@@ -418,7 +425,7 @@ class SkillsManager {
                 if (!isDir && entry.isSymbolicLink()) {
                     try {
                         const stat = await fsp.stat(skillDir);
-                        isDir = stat.isDirectory();
+                        isDir = stat.isDirectory() && (await folderAnswers(skillDir, SKILL_WAIT_MS));
                     } catch {
                         // Broken symlink, skip it
                         continue;
@@ -439,6 +446,7 @@ class SkillsManager {
                 }
 
                 try {
+                    if (!(await fileAnswers(skillMdPath, SKILL_WAIT_MS))) continue;
                     const fullContent = await fsp.readFile(skillMdPath, 'utf-8');
                     const parsed = this.parseSkillMd(fullContent);
 

@@ -371,6 +371,39 @@ export async function syncAcpSessionEffort(model: AcpLanguageModelLike, effort: 
 }
 
 /**
+ * Set up the session a sub-agent runs in: its model, then the thinking depth asked for, the
+ * way a chat's own turn does. A sub-agent used to hand the id to `languageModel(id)` and
+ * never mention the depth, so a Task asking for "xhigh" ran at the agent's own default
+ * (Discord: watsonldac). Neither failing stops the run; `notes` says what did not take.
+ * `effort` comes back when the agent took it. Before a session is open both are only
+ * remembered, for the one the first prompt opens.
+ */
+export async function syncAcpSubagentSession(
+    model: AcpLanguageModelLike,
+    want: { modelId: string; effort?: string | null }
+): Promise<{ effort?: string; notes: string[] }> {
+    const notes: string[] = [];
+    const live = !!model.sessionId;
+    const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
+    if (want.modelId !== 'default') {
+        try {
+            await syncAcpSessionModel(model, want.modelId);
+        } catch (error) {
+            if (live) notes.push(`Could not set model "${want.modelId}": ${why(error)}`);
+        }
+    }
+    const effort = want.effort?.trim();
+    if (!effort) return { notes };
+    try {
+        if ((await syncAcpSessionEffort(model, effort)) !== 'unsupported') return { effort, notes };
+        if (live) notes.push(`This agent has no reasoning effort "${effort}" for this model`);
+    } catch (error) {
+        notes.push(`Could not set reasoning effort "${effort}": ${why(error)}`);
+    }
+    return { notes };
+}
+
+/**
  * Remember the chat's Fast choice for this language model (undefined: leave the agent's own)
  * and apply it now. Call after `syncAcpSessionEffort`; a session the provider opens later gets
  * it through the same `startSession()` hook.

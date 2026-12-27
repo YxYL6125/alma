@@ -665,7 +665,7 @@ func (f *CodexSessionFinder) match(panes []CodexPane, mayRename func(string) boo
 		return t
 	}
 	couldBegin := func(q CodexPane, r Rollout) bool {
-		if given[q.PaneID] || q.Cwd != r.Cwd {
+		if given[q.PaneID] || !sameFolder(q.Cwd, r.Cwd) {
 			return false
 		}
 		l, hasLeft := f.leftOf(q.PaneID)
@@ -756,7 +756,7 @@ func (f *CodexSessionFinder) match(panes []CodexPane, mayRename func(string) boo
 		}
 		var hits []Rollout
 		for _, r := range rollouts {
-			if r.Cwd == p.Cwd && !claimed[r.ID] && r.Started >= t0.at-codexToldLeadMs {
+			if sameFolder(r.Cwd, p.Cwd) && !claimed[r.ID] && r.Started >= t0.at-codexToldLeadMs {
 				if a, ok := f.firstAsk(r); sameAsk(a, ok, t0.ask) {
 					hits = append(hits, r)
 				}
@@ -796,7 +796,7 @@ func (f *CodexSessionFinder) match(panes []CodexPane, mayRename func(string) boo
 		seen := firstSeenOr(p.PaneID)
 		var list []Rollout
 		for _, r := range rollouts {
-			if r.Cwd == p.Cwd && r.Started >= seen-codexLeadMs && !claimed[r.ID] {
+			if sameFolder(r.Cwd, p.Cwd) && r.Started >= seen-codexLeadMs && !claimed[r.ID] {
 				list = append(list, r)
 			}
 		}
@@ -817,7 +817,7 @@ func (f *CodexSessionFinder) match(panes []CodexPane, mayRename func(string) boo
 		}
 		var mine []Rollout
 		for _, r := range rollouts {
-			if r.Cwd == p.Cwd && r.Started >= startOf(p)-codexLeadMs {
+			if sameFolder(r.Cwd, p.Cwd) && r.Started >= startOf(p)-codexLeadMs {
 				mine = append(mine, r)
 			}
 		}
@@ -868,7 +868,7 @@ func (f *CodexSessionFinder) matchWorking(
 		}
 		rival := false
 		for _, q := range waiting {
-			if q.PaneID != p.PaneID && !given[q.PaneID] && q.Cwd == p.Cwd {
+			if q.PaneID != p.PaneID && !given[q.PaneID] && sameFolder(q.Cwd, p.Cwd) {
 				rival = true
 				break
 			}
@@ -883,7 +883,7 @@ func (f *CodexSessionFinder) matchWorking(
 		var list []Rollout
 		fresh := false
 		for _, r := range f.written(s, t) {
-			if !r.TUI || r.Cwd != p.Cwd || claimed[r.ID] {
+			if !r.TUI || !sameFolder(r.Cwd, p.Cwd) || claimed[r.ID] {
 				continue
 			}
 			if r.Started >= s-codexLeadMs {
@@ -985,7 +985,7 @@ func (f *CodexSessionFinder) matchProcesses(
 		}
 		var first *Rollout
 		for i, r := range rollouts {
-			if r.TUI && has && r.Cwd == cwd && r.Started >= minStart && !claimed[r.ID] {
+			if r.TUI && has && sameFolder(r.Cwd, cwd) && r.Started >= minStart && !claimed[r.ID] {
 				if first == nil || r.Started < first.Started {
 					first = &rollouts[i]
 				}
@@ -1028,7 +1028,7 @@ func (f *CodexSessionFinder) matchProcesses(
 		cwd, has := cwdOf(p.PaneID)
 		var list []Rollout
 		for _, r := range written {
-			if has && r.Cwd == cwd && r.Started < p.Started && r.Written >= p.Started-codexProcessSlackMs && !claimed[r.ID] {
+			if has && sameFolder(r.Cwd, cwd) && r.Started < p.Started && r.Written >= p.Started-codexProcessSlackMs && !claimed[r.ID] {
 				list = append(list, r)
 			}
 		}
@@ -1126,7 +1126,7 @@ func (f *CodexSessionFinder) foreign(p CodexPane, r Rollout, panes []CodexPane, 
 	}
 	own := f.processesOf(ids, t)
 	for _, q := range others {
-		if q.Cwd != r.Cwd || q.session() != "" {
+		if !sameFolder(q.Cwd, r.Cwd) || q.session() != "" {
 			continue
 		}
 		if proc, ok := own.get(q.PaneID); ok {
@@ -1161,7 +1161,7 @@ func (f *CodexSessionFinder) foreign(p CodexPane, r Rollout, panes []CodexPane, 
 				continue
 			}
 		}
-		if !(p.Cwd == r.Cwd && p.Status == "working" && q.Status != "working") {
+		if !(sameFolder(p.Cwd, r.Cwd) && p.Status == "working" && q.Status != "working") {
 			return true
 		}
 	}
@@ -1346,7 +1346,7 @@ func (f *CodexSessionFinder) lastWritten(p CodexPane, proc *CodexProcess, panes 
 	var best *Rollout
 	for i, r := range list {
 		k, isKnown := known[r.ID]
-		if r.TUI && r.Cwd == p.Cwd && r.ID != current && !claimed[r.ID] && !(isKnown && k.Archived) && !(isKnown && k.Side) && r.Written > last+codexMoveMs && !(r.Started >= since && last > 0 && last > r.Started+codexFollowMs) {
+		if r.TUI && sameFolder(r.Cwd, p.Cwd) && r.ID != current && !claimed[r.ID] && !(isKnown && k.Archived) && !(isKnown && k.Side) && r.Written > last+codexMoveMs && !(r.Started >= since && last > 0 && last > r.Started+codexFollowMs) {
 			if best == nil || r.Written > best.Written {
 				best = &list[i]
 			}
@@ -1358,7 +1358,7 @@ func (f *CodexSessionFinder) lastWritten(p CodexPane, proc *CodexProcess, panes 
 	at := best.Written
 	var could []CodexPane
 	for _, o := range panes {
-		if o.PaneID != p.PaneID && o.Agent == "codex" && o.Cwd == p.Cwd && writtenAt(o.session())+codexFollowMs < at {
+		if o.PaneID != p.PaneID && o.Agent == "codex" && sameFolder(o.Cwd, p.Cwd) && writtenAt(o.session())+codexFollowMs < at {
 			could = append(could, o)
 		}
 	}
@@ -1381,7 +1381,7 @@ func (f *CodexSessionFinder) newestAfter(p CodexPane, proc *CodexProcess, panes 
 		return nil
 	}
 	for _, o := range panes {
-		if o.PaneID != p.PaneID && o.Agent == "codex" && o.Cwd == p.Cwd {
+		if o.PaneID != p.PaneID && o.Agent == "codex" && sameFolder(o.Cwd, p.Cwd) {
 			return nil
 		}
 	}
@@ -1396,7 +1396,7 @@ func (f *CodexSessionFinder) newestAfter(p CodexPane, proc *CodexProcess, panes 
 	}
 	var all, list []Rollout
 	for _, r := range f.recentAll(since) {
-		if r.Cwd == p.Cwd {
+		if sameFolder(r.Cwd, p.Cwd) {
 			all = append(all, r)
 			if !r.Side {
 				list = append(list, r)

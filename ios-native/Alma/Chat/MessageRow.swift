@@ -203,7 +203,6 @@ extension ChatMessage {
 /// the summary on tap. Mirrors the desktop's CompactionDivider.
 private struct CompactionRow: View {
     let message: ChatMessage
-    @State private var showSummary = false
 
     private var meta: MessageMetadata { message.metadata }
 
@@ -217,10 +216,34 @@ private struct CompactionRow: View {
     }
 
     var body: some View {
+        CompactionSeam(summary: meta.compactionSummary, detail: detail)
+            .padding(.horizontal, Theme.Spacing.gutter)
+    }
+
+    /// 3,882,723 → "3.9M tokens"; 1,657 → "1.7K tokens".
+    static func tokens(_ n: Int) -> String {
+        let s: String
+        switch n {
+        case 1_000_000...: s = String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
+        case 1_000...: s = String(format: "%.1fK", Double(n) / 1_000).replacingOccurrences(of: ".0K", with: "K")
+        default: s = "\(n)"
+        }
+        return s + " tokens"
+    }
+}
+
+/// The seam itself, in Alma's own chats and in a coding agent's.
+struct CompactionSeam: View {
+    /// What the conversation goes on from; nil when it wasn't handed over.
+    let summary: String?
+    var detail = ""
+    @State private var showSummary = false
+
+    var body: some View {
         HStack(spacing: 10) {
             seam
             Button {
-                guard meta.compactionSummary != nil else { return }
+                guard summary != nil else { return }
                 Haptics.selection()
                 showSummary = true
             } label: {
@@ -244,7 +267,7 @@ private struct CompactionRow: View {
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
-            .disabled(meta.compactionSummary == nil)
+            .disabled(summary == nil)
             // Its full width when the row has it, cut short when not: held
             // at its full width (fixedSize), a capsule wider than the phone
             // (Chinese, large text) widened the whole thread, and every
@@ -252,9 +275,8 @@ private struct CompactionRow: View {
             .layoutPriority(1)
             seam
         }
-        .padding(.horizontal, Theme.Spacing.gutter)
         .apartSheet(isPresented: $showSummary, size: .half, inRow: true) {
-            CompactionSummarySheet(summary: meta.compactionSummary ?? "", detail: detail)
+            CompactionSummarySheet(summary: summary ?? "", detail: detail)
         }
     }
 
@@ -263,17 +285,6 @@ private struct CompactionRow: View {
             .fill(Theme.Surface.separator)
             .frame(height: 1)
             .frame(maxWidth: .infinity)
-    }
-
-    /// 3,882,723 → "3.9M tokens"; 1,657 → "1.7K tokens".
-    static func tokens(_ n: Int) -> String {
-        let s: String
-        switch n {
-        case 1_000_000...: s = String(format: "%.1fM", Double(n) / 1_000_000).replacingOccurrences(of: ".0M", with: "M")
-        case 1_000...: s = String(format: "%.1fK", Double(n) / 1_000).replacingOccurrences(of: ".0K", with: "K")
-        default: s = "\(n)"
-        }
-        return s + " tokens"
     }
 }
 

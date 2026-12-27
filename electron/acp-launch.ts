@@ -404,6 +404,17 @@ export function isPiCommand(command: string | null | undefined): boolean {
     return base === 'pi-acp';
 }
 
+/**
+ * The model id an agent run by `command` is asked for: a display name used as an id
+ * ("Opus (latest)") is cut to its first word, lowercased. The agents whose option values
+ * look like that themselves keep theirs: agy lists display names (Discord: 思维怪怪),
+ * `dsh` JSON tuples `["provider","model"]` (X: @CNSA0422), `pi-acp` case-sensitive ids.
+ */
+export function acpAgentModelId(command: string | null | undefined, modelId: string): string {
+    if (isAgyCommand(command) || isDshCommand(command) || isPiCommand(command) || modelId.startsWith('[')) return modelId;
+    return modelId.includes('(') || /^[A-Z]/.test(modelId) ? modelId.split(/[\s(]/)[0].toLowerCase() : modelId;
+}
+
 /** Isolated npm cache for `npx`-launched ACP agents (separate from the user's global cache). */
 export const ACP_NPM_CACHE_DIR = path.join(os.homedir(), '.alma', 'npm-cache');
 

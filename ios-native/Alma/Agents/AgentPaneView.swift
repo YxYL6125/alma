@@ -5109,7 +5109,7 @@ struct AgentComposer: View, Equatable {
     /// Switch thinking effort mid-chat (`pi`: `/thinking`, `codex`: `/model --reasoning=`, others: `/effort`).
     private func switchEffort(_ level: String?) {
         let agent = pane.agent ?? "claude"
-        let cur = chat?.settings.current ?? launch?.current?.model
+        let cur = AgentPickerState.listedName(chat?.settings.current ?? launch?.current?.model, in: launch)
         guard let cmd = AgentPickerState.effortCommand(agent: agent, level: level, currentModel: cur) else { return }
         pick(cmd) { $0.assume(level: level, agent: agent) }
     }

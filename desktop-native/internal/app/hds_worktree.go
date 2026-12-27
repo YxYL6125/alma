@@ -513,8 +513,8 @@ func (a *App) hdsCreate(cr *hdsCreating, worktree bool) {
 					}
 					d.focus = d.focus || here && cr.typing
 					d.err = err.Error()
+					a.artHdGuardNewChat("hd:"+cr.host+":"+id, here)
 					if here {
-						a.artHdGuardNewChat("hd:" + cr.host + ":" + id)
 						a.hdsReplace(herdr.PaneRoute(cr.host, id))
 						a.hdsFollowPane(cr.host, id)
 						n3bRequestNewPaneFocus(id, time.Now())
@@ -577,10 +577,10 @@ func (a *App) hdsCreate(cr *hdsCreating, worktree bool) {
 					}
 				}
 			}
+			if lazy {
+				a.artHdGuardNewChat("hd:"+cr.host+":"+id, here)
+			}
 			if here {
-				if lazy {
-					a.artHdGuardNewChat("hd:" + cr.host + ":" + id)
-				}
 				a.hdsReplace(herdr.PaneRoute(cr.host, id))
 				a.hdsFollowPane(cr.host, id)
 				n3bRequestNewPaneFocus(id, time.Now())

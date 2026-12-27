@@ -143,13 +143,18 @@ func (a *App) y2UpstreamRetryOnEvent(ev api.Event) {
 		a.y2ScheduleRetryTick(a.y2RetrySeq)
 
 	case "message_delta":
+		if len(a.y2Retries) == 0 {
+			return
+		}
 		if tid := ev.ThreadID(); tid != "" {
 			a.y2ClearUpstreamRetry(tid)
 		}
 
 	case "message_added":
-		var m api.Message
-		if json.Unmarshal(ev.Data, &m) == nil && m.ThreadID != "" && m.Role() == "assistant" && y2HasAssistantOutput(m.Message.Parts) {
+		if len(a.y2Retries) == 0 {
+			return
+		}
+		if m, err := ev.Message(); err == nil && m.ThreadID != "" && m.Role() == "assistant" && y2HasAssistantOutput(m.Message.Parts) {
 			a.y2ClearUpstreamRetry(m.ThreadID)
 		}
 

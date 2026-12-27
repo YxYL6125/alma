@@ -3041,6 +3041,7 @@
             "deliverAlma": "結果はタスクの会話に残ります。",
             "chatId": "チャット ID",
             "noChats": "まだチャットがありません。ボットに一度メッセージを送るか、チャット ID を入力してください。",
+            "noPluginChats": "許可されたチャットがまだありません。設定 → チャンネル で許可してください。",
             "weixin": "WeChat",
             "saved": "保存しました",
             "new": "新規タスク",
@@ -4241,6 +4242,7 @@
             },
             "channels": "チャネル",
             "channelsHint": "ここにあるチャットは Alma でのこのボットとの会話の続きになります。どこでも同じコンテキストです。",
+            "pluginChatsHint": "プラグインのチャットでは、このボットとの会話が別に続きます。",
             "unbind": "解除",
             "noChannels": "まだチャットがありません。先に Telegram、Discord、Feishu、WeChat でボットにメッセージを送ってください。",
             "bindById": "チャット ID で追加…",
@@ -8072,7 +8074,8 @@
             "last": "前回の作戦",
             "mvp": "MVP {{name}}",
             "retreat": "撤退",
-            "paused": "一時停止中"
+            "paused": "一時停止中",
+            "stopped": "停止中"
         },
         "role": {
             "cmd": "指揮官",
@@ -8228,6 +8231,9 @@
             "ignore": "放置"
         },
         "pause": "全隊一時停止",
+        "pauseTip": "それぞれ今の作業を終えてから待機します。",
+        "stop": "全隊停止",
+        "stopTip": "全員の作業をすぐに終わらせます。「再開」を押すまで誰も動きません。",
         "resume": "再開",
         "ask": {
             "title": "確認",
@@ -8253,6 +8259,7 @@
             "reinforce": "{{name}} を増援",
             "withdraw": "撤収",
             "paused": "全隊一時停止",
+            "stopped": "全隊停止",
             "resumed": "全隊再開",
             "failed": "結果：{{of}} 件中 {{n}} 件の目標が失敗",
             "debrief": "結果発表"

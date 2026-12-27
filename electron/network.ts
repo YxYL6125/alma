@@ -837,6 +837,13 @@ type InternalRequestInit = RequestInit & { dispatcher?: Dispatcher };
 
 const delay = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
+/**
+ * Takes a caller's abort listener off again once nobody can read the body it
+ * was kept for. By collection, as undici does for its own: watching the body
+ * for its end would put a step in the way of every streamed chunk.
+ */
+const bodyFollowers = new FinalizationRegistry<() => void>(stopFollowing => stopFollowing());
+
 function createAbortController(signal: AbortSignal | null | undefined, timeoutMs: number, timeoutSource: string) {
     const controller = new AbortController();
     let timedOut = false;
@@ -867,15 +874,28 @@ function createAbortController(signal: AbortSignal | null | undefined, timeoutMs
         }
     }
 
+    const stopFollowing = () => signal?.removeEventListener('abort', onAbort);
+    let bodyHandedOver = false;
+
     return {
         signal: controller.signal,
         timedOut: () => timedOut,
         abortedExternally: () => abortedExternally,
+        /**
+         * The caller gets this response: its abort goes on ending the request
+         * while the body is read. Without it a Stop in the middle of an answer
+         * left the request open, and the model wrote (and billed) to the end.
+         */
+        handOver: (response: Response): Response => {
+            if (signal && response.body) {
+                bodyHandedOver = true;
+                bodyFollowers.register(response.body, stopFollowing);
+            }
+            return response;
+        },
         cleanup: () => {
             if (timeoutId) clearTimeout(timeoutId);
-            if (signal) {
-                signal.removeEventListener('abort', onAbort);
-            }
+            if (!bodyHandedOver) stopFollowing();
         },
     };
 }
@@ -1205,11 +1225,11 @@ const networkFetchOnce: typeof fetch = async (input, init = {}) => {
                 );
 
             if (!shouldRetryResponse(response) || attempt === retries) {
-                return response;
+                return abortController.handOver(response);
             }
             const after = retryDelayMs(attempt, response.status, response.headers);
             if (after === null) {
-                return response;
+                return abortController.handOver(response);
             }
             wait = after;
 

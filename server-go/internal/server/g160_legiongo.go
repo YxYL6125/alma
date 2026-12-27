@@ -91,6 +91,9 @@ func (h *legionHost) host() legion.Host {
 			return h.s.leads.TellRef(ctx, ref, text), nil
 		},
 		LeadState:  h.s.leads.StateOf,
+		StopTurn:   h.stopTurn,
+		HoldLead:   h.s.leads.Hold,
+		LetLeadGo:  h.s.leads.LetGo,
 		Notify:     h.notify,
 		CostOf:     h.costOf,
 		LocalBase:  h.localBase,
@@ -377,7 +380,7 @@ func almaCost(ctx context.Context, db *sql.DB, threadID string, since int64, pri
 	}
 	total := 0.0
 	for _, r := range list {
-		total += legion.Cost(r.u, price(r.model))
+		total += legion.CostOfTotals(r.u, price(r.model))
 	}
 	return total, nil
 }

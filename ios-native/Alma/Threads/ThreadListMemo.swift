@@ -1,6 +1,26 @@
 import Foundation
 import Observation
 
+/// A value kept with what it was made from, and made again only once that
+/// differs. `make` reads nothing but the key: what else it read would change
+/// unseen (that is ObservedMemo's).
+@MainActor
+final class KeptValue<Key: Equatable, Value> {
+    private var last: (key: Key, value: Value)?
+    /// How many times `make` ran (tests).
+    private(set) var made = 0
+
+    init() {}
+
+    func callAsFunction(_ key: Key, _ make: () -> Value) -> Value {
+        if let last, last.key == key { return last.value }
+        made += 1
+        let value = make()
+        last = (key, value)
+        return value
+    }
+}
+
 /// Work over every chat, kept until something it read changes.
 ///
 /// ThreadsView's navigation path is its own state, so every push and pop

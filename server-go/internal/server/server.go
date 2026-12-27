@@ -989,6 +989,11 @@ func New(cfg Config) *Server {
 					s.bgResume.markConsumed(id)
 				}
 				return ids
+			},
+			UserStopped: func(tid string) {
+				if s.legion != nil {
+					go s.legion.LeadStopped(lead.AlmaRef(tid))
+				}
 			}})
 	}
 	// B23: /api/chat/completions (text-only requests on custom / openai /
@@ -1881,7 +1886,7 @@ func New(cfg Config) *Server {
 			s.Dingtalk.SettingsWritten(previous, current)
 		}
 	}
-	(&chatsend.Service{DB: s.DB, Send: s.Bridge.ChatSend, NodeUp: func() bool { return s.Child.Addr() != "" }, Weixin: s.chatSendWeixin, Feishu: s.chatSendFeishu, Discord: s.chatSendDiscord, Telegram: s.chatSendTelegram, Dingtalk: s.Dingtalk.ChatSend}).Register(r) // B93
+	(&chatsend.Service{DB: s.DB, Send: s.Bridge.ChatSend, NodeUp: func() bool { return s.Child.Addr() != "" }, Weixin: s.chatSendWeixin, Feishu: s.chatSendFeishu, Discord: s.chatSendDiscord, Telegram: s.chatSendTelegram, Dingtalk: s.Dingtalk.ChatSend, Plugin: s.pluginChatPush}).Register(r) // B93
 	// G23: an idle lazy Node holds no send_voice callback (it runs no turn), so
 	// its op would answer {}; kill switch ALMA_NODE_GEN_LAZY_VOICESEND=1.
 	(&voicesend.Service{DB: s.DB, Pending: s.pendingSendVoice, NodeUp: func() bool { return s.Child.Addr() != "" || s.idleFor("VOICESEND") }}).Register(r) // B97
@@ -2374,6 +2379,9 @@ func New(cfg Config) *Server {
 				ops.Weixin = s.WeixinBrain.CronSend
 			}
 			ops.Dingtalk = s.Dingtalk.CronSend // #960: Go's alone
+			ops.Plugin = func(ctx context.Context, channel, chat, text string) error {
+				return s.pluginChatPush(ctx, channel, chat, text, nil)
+			}
 			ops.Feishu = s.cronSendFeishu
 			if ths.Reindex != nil && s.Threads != nil {
 				// G10b: a routine's reply is written, indexed and broadcast here.

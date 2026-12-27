@@ -22,6 +22,8 @@ enum BodyStats {
     /// Rows the chat list and herdr's list have made (postmortem/541).
     static var threadRows = 0
     static var agentRows = 0
+    /// Runs the Today page has made (postmortem/703).
+    static var todayRows = 0
 }
 
 struct ChatView: View {

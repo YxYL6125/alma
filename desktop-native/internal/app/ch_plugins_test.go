@@ -128,3 +128,47 @@ func TestPluginChannelsTabOnlyWhenUsed(t *testing.T) {
 	sh.frames(40)
 	chShot(sh.tt, "plugin-off.png")
 }
+
+// The bot's own page lists the chats of plugin channels it answers in, and
+// takes over or gives back one (#562).
+func TestPluginChatsOnTheBotsPage(t *testing.T) {
+	sh := newSettingsHarnessWith(t, "bots", 2400, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/bots" {
+			return false
+		}
+		_, _ = w.Write([]byte(`{"bots":[{"id":"mira","slug":"mira","name":"Mira","enabled":true},{"id":"alma","slug":"alma","name":"Alma","isDefault":true,"enabled":true}]}`))
+		return true
+	})
+	sh.a.settingsTree = map[string]any{"pluginChannels": map[string]any{"chats": []any{
+		map[string]any{"channel": "plugin:qq:qq", "channelName": "QQ", "chat": "1/7", "name": "Ben", "kind": "private", "mine": true, "bot": "mira"},
+		map[string]any{"channel": "plugin:qq:qq", "channelName": "QQ", "chat": "1/42", "name": "Reading club", "kind": "group"},
+	}}}
+	sh.a.botsRefresh()
+	for i := 0; i < 400 && !sh.tt.HasText("[QQ] Ben"); i++ {
+		sh.frames(1)
+	}
+	for _, want := range []string{"[QQ] Ben", "Unbind", "+ [QQ] Reading club · Alma", "A plugin's chats keep a conversation of their own with it."} {
+		if !sh.tt.HasText(want) {
+			t.Fatalf("no %q: %q", want, sh.tt.Texts())
+		}
+	}
+	if sh.tt.HasText("+ [QQ] Ben · Mira") {
+		t.Error("Mira is offered a chat that is Mira's already")
+	}
+	sh.frames(30)
+	artThumbShot(t, sh.tt, "bots-plugin-chats")
+	bot := func(i int) any { return sh.savedChats()[i]["bot"] }
+	sh.click(t, "+ [QQ] Reading club · Alma")
+	sh.frames(20)
+	if bot(0) != "mira" || bot(1) != "mira" {
+		t.Fatalf("after taking the group: %v", sh.savedChats())
+	}
+	sh.click(t, "Unbind")
+	sh.frames(20)
+	if bot(0) != nil || bot(1) != "mira" || sh.savedChats()[0]["mine"] != true {
+		t.Fatalf("after giving Ben's chat back: %v", sh.savedChats())
+	}
+	if !sh.tt.HasText("+ [QQ] Ben · Alma") {
+		t.Errorf("Ben's chat is not offered: %q", sh.tt.Texts())
+	}
+}

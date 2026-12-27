@@ -31,7 +31,9 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
+	"time"
 
+	"github.com/yetone/alma/server-go/internal/fsanswer"
 	"github.com/yetone/alma/server-go/internal/fswatch"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 	"github.com/yetone/alma/server-go/internal/mcpclient"
@@ -335,6 +337,15 @@ func (s *Server) idleBuild(ctx context.Context, in threads.IdleSend) (turnID str
 		return "", nil, nil, "stopped during prepare"
 	}
 
+	// A folder of a locked Mac whose reads never return (#585): prepareTurn
+	// ends the turn with the reason, where the snapshot, the prompt and the
+	// tools would each wait for ever.
+	if !provision {
+		if dir := idleFolder(ctx, db, in.ThreadID); dir != "" && !fsanswer.Answers(dir, folderWait) {
+			return "", nil, nil, "the workspace does not answer"
+		}
+	}
+
 	// prepareTurn's workspace step: the first message of a thread whose
 	// project works in worktrees gets its own (G219), a thread with no
 	// workspace path its session (or, incognito, temporary) workspace.
@@ -559,6 +570,24 @@ func (s *Server) idleSnapshot(ctx context.Context, path, rowID string) {
 			log.Printf("[Snapshot] user message %s: snapshotId: %v", rowID, err)
 		}
 	})
+}
+
+// folderWait is how long a turn waits here for its workspace to answer. Then
+// Node takes it, waits another 12 s (somebody at the Mac may press Allow) and
+// ends the turn with the reason (electron/folder-answers.ts).
+const folderWait = 3 * time.Second
+
+// idleFolder is the local folder a thread's turn works in, "" for none or a
+// remote one.
+func idleFolder(ctx context.Context, db *sql.DB, threadID string) string {
+	var path, host sql.NullString
+	err := db.QueryRowContext(ctx, `SELECT w."path", w."remote_host_id" FROM "chat_threads" t JOIN "workspaces" w
+		ON w."id" = CASE WHEN t."enable_artifacts" <> 0 AND COALESCE(t."artifact_workspace_id", '') <> '' THEN t."artifact_workspace_id" ELSE t."workspace_id" END
+		WHERE t."id" = ?`, threadID).Scan(&path, &host)
+	if err != nil || host.String != "" {
+		return ""
+	}
+	return path.String
 }
 
 // idleWorkspaceWhy is why prepareTurn's workspace step needs Node for the

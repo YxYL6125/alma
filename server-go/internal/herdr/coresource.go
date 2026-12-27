@@ -44,6 +44,9 @@ type CoreSourceOptions struct {
 	ClaudeConfigDirs func() []string
 	// Processes is the process list; nil is ps (PowerShell on Windows).
 	Processes func() (*Processes, error)
+	// ProcessFolder is the folder process pid works in, "" when not known;
+	// nil: processFolder. Asked on Windows only.
+	ProcessFolder func(pid int) string
 	// Codex finds each Codex pane's thread; nil is a CodexSessionFinder
 	// for Home (on Windows, the Codexes under terminals' shells).
 	Codex CodexFinder
@@ -138,6 +141,9 @@ type coreFeatures struct {
 
 // NewCoreSource is new HerdrCoreSource(client, options).
 func NewCoreSource(client CoreCaller, opts CoreSourceOptions) *CoreSource {
+	if opts.ProcessFolder == nil {
+		opts.ProcessFolder = processFolder
+	}
 	s := &CoreSource{
 		client:           client,
 		opts:             opts,
@@ -594,6 +600,7 @@ func (s *CoreSource) Snapshot() (*jsonx.Object, error) {
 	s.mu.Lock()
 	s.lastTerminals, s.localTerminals = last, local
 	s.mu.Unlock()
+	s.followAgentFolders(local)
 	s.noteAccounts(terminals)
 	s.notePermissionModes(terminals)
 	s.lookAtMachines(terminals)

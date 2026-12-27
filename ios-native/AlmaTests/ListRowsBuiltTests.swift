@@ -93,6 +93,34 @@ final class ListRowsBuiltTests: XCTestCase {
         }
     }
 
+    private func tallest(in view: UIView) -> UICollectionView? {
+        let here = view as? UICollectionView
+        return ([here].compactMap { $0 } + view.subviews.compactMap { tallest(in: $0) }).max { $0.contentSize.height < $1.contentSize.height }
+    }
+
+    /// The pill that stands in for Needs You comes and goes as a finger takes
+    /// the list over its end: the pill's own affair, not one for every row
+    /// (postmortem 689).
+    func testPassingNeedsYouBuildsOnlyTheRowsComingIn() throws {
+        try withPhone(threads: chats(20, groups: false), tabs: 480) { app, _, window in
+            settle(1)
+            app.requestedThreadId = AgentRoute.home
+            settle(1.5); window.layoutIfNeeded()
+            let list = try XCTUnwrap(tallest(in: window))
+            XCTAssertGreaterThan(list.contentSize.height, 2000, "the agents list isn't on screen")
+            @MainActor func go(_ y: CGFloat) -> Int {
+                let from = BodyStats.agentRows
+                list.setContentOffset(CGPoint(x: 0, y: y - list.adjustedContentInset.top), animated: false)
+                settle(0.5)
+                return BodyStats.agentRows - from
+            }
+            _ = go(500); _ = go(0)
+            let passes = (0..<3).flatMap { _ in [go(500), go(0)] }
+            print("LISTROWS over the tray: \(passes)")
+            XCTAssertLessThan(passes.max() ?? 0, 8, "passing Needs You made the rows again")
+        }
+    }
+
     // MARK: - Lines
 
     private func tab(_ id: String) -> HerdrTab { HerdrSnapshot(DuoSideSwitchCostTests.bigSnapshot(tabs: 12)).tab(id)! }

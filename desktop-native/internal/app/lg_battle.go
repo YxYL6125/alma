@@ -27,6 +27,7 @@ import (
 const artTabLegion = "legion"
 
 var (
+	lgIStop  = lucide(`<rect x="5" y="5" width="14" height="14" rx="2"/>`)
 	lgIPause = lucide(`<rect x="14" y="4" width="4" height="16" rx="1"/><rect x="6" y="4" width="4" height="16" rx="1"/>`)
 	lgISend  = lucide(`<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>`)
 )
@@ -228,6 +229,49 @@ func (a *App) lgOpDo(v *api.LegionOpView, busy, action string, body map[string]a
 			}
 		})
 	}()
+}
+
+// lgPausedText says that the operation rests: stopped by the user, or
+// paused.
+func lgPausedText(op *api.LegionOp) string {
+	if op.Stopped() {
+		return i18n.T("legion.op.stopped", "Stopped")
+	}
+	return i18n.T("legion.op.paused", "Paused")
+}
+
+// lgResumeBtn lets a paused or stopped operation go on.
+func (a *App) lgResumeBtn(c *ui.Context, p *theme.Palette, v *api.LegionOpView) {
+	st := a.lgb()
+	if g4Btn(c.Key("lg-resume"), p, g4B{v: g4Outline, sm: true, icon: lgIPlay, iconSize: 10, label: i18n.T("legion.resume", "Resume"), spin: st.busy == "pause", disabled: st.busy != ""}).Clicked() {
+		a.lgOpDo(v, "pause", "pause", map[string]any{"paused": false}, nil)
+	}
+}
+
+// lgStopWithLead is the Stop of an agent's chat for the operation that
+// chat commands: the squad stops with its commander. Call it on the UI
+// thread and run what it returns off it, once the commander's turn is
+// stopped (or could not be). An Alma commander needs none of this: the
+// server sees its stop itself.
+func (a *App) lgStopWithLead(sel *hdcSel) func(leadStopped bool) {
+	ref := lgRefForHost(leadSelRef(sel), a.lgHost())
+	v, cl := a.lgOpWant("ref:"+ref), a.lgClient()
+	if ref == "" || cl == nil || v == nil || v.Op.State != "active" || v.Op.Lead != ref {
+		return func(bool) {}
+	}
+	id := v.Op.ID
+	return func(leadStopped bool) {
+		ctx, cancel := context.WithTimeout(a.ctxOrBg(), time.Minute)
+		defer cancel()
+		out, err := cl.LegionOpAction(ctx, "stop", id, map[string]any{"leadStopped": leadStopped})
+		a.update(func() {
+			if err != nil {
+				a.showError(lgErrText(err))
+				return
+			}
+			lgOpShareOf(a.lgb(), out)
+		})
+	}
 }
 
 // lgRefForHost puts a Lead ref in the terms of host's server: a pane of
@@ -475,6 +519,9 @@ func (a *App) lgBriefCard(c *ui.Context, p *theme.Palette, v *api.LegionOpView) 
 		if op.ScoutOnly && op.Scouting != nil {
 			state = i18n.T("legion.brief.scouted", "Scouted")
 		}
+		if op.Stopped() {
+			state = lgPausedText(op)
+		}
 		lgCardHead(c, p, i18n.T("legion.brief.title", "Briefing"), v.Squad.Name+" · "+lgFormation(v.Squad.Formation), state)
 		ui.Text(c, op.Task).FontSize(textSm).LineHeight(lhSm).TextColor(p.Foreground.Alpha(.86)).MaxLines(3).Ellipsis("…")
 		a.lgAsks(c, p, v, u)
@@ -519,6 +566,9 @@ func (a *App) lgBriefCard(c *ui.Context, p *theme.Palette, v *api.LegionOpView) 
 			ui.Spacer(c).Grow(1)
 			if g4Btn(c.Key("lg-brief-end"), p, g4B{v: g4Ghost, sm: true, label: i18n.T("legion.op.retreat", "Retreat"), disabled: a.lg().busy != ""}).Clicked() {
 				a.lgRunDebrief(op.ID, false, true)
+			}
+			if op.Stopped() { // stopped while it was being planned; Go lets it go on too
+				a.lgResumeBtn(c, p, v)
 			}
 			if g4Btn(c.Key("lg-brief-go"), p, g4B{v: g4Primary, sm: true, icon: lgIPlay, iconSize: 10, label: i18n.T("legion.brief.go", "Go"), spin: st.busy == "confirm", disabled: st.busy != ""}).Clicked() {
 				choices := map[string]any{}
@@ -642,15 +692,15 @@ func (a *App) lgFight(c *ui.Context, p *theme.Palette, v *api.LegionOpView) {
 	op := &v.Op
 	u := st.opUI(op.ID)
 	ui.Column(c.Key("lg-fight-" + op.ID)).FillWidth().Gap(12).Children(func() {
-		// The head: the squad, the rounds, the money, Pause.
+		// The head: the squad, the rounds, the money, Stop and Pause.
 		ui.Column(c.Key("lg-f-head")).FillWidth().Gap(8).Children(func() {
 			state := i18n.T("legion.op.active", "In operation") + " · " + lgSince(op.StartedAt)
 			if op.Paused {
-				state = i18n.T("legion.op.paused", "Paused")
+				state = lgPausedText(op)
 			}
 			lgCardHead(c, p, v.Squad.Name, op.Task, "")
 			ui.Row(c.Key("lg-f-meta")).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, state).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).Shrink(0)
+				ui.Text(c, state).FontSize(textXs).LineHeight(lhXs).TextColor(p.MutedForeground).MaxLines(1).MinWidth(0).Shrink(1)
 				ui.Spacer(c).Grow(1)
 				money := lgMoney(op.Cost) + " / " + strconv.FormatFloat(v.Squad.Orders.Budget, 'f', -1, 64)
 				fg := p.MutedForeground
@@ -658,12 +708,24 @@ func (a *App) lgFight(c *ui.Context, p *theme.Palette, v *api.LegionOpView) {
 					fg = p.Destructive
 				}
 				ui.Text(c, money).FontSize(textXs).LineHeight(lhXs).FontFeatures("tnum").TextColor(fg).Shrink(0)
-				label := i18n.T("legion.pause", "Pause all")
-				if op.Paused {
-					label = i18n.T("legion.resume", "Resume")
+				// One button with words at a time: a dock is narrow.
+				if !op.Stopped() {
+					tip, words := i18n.T("legion.stopTip", "Ends everyone's current step. Nobody goes on until you resume."), i18n.T("legion.stop", "Stop all")
+					if op.Paused {
+						tip = words
+					}
+					if g4Btn(c.Key("lg-stop"), p, g4B{v: g4Outline, sm: true, icon: lgIStop, iconSize: 11, label: words, tip: tip, iconOnly: op.Paused, spin: st.busy == "stop", disabled: st.busy != ""}).Clicked() {
+						a.lgOpDo(v, "stop", "stop", nil, nil)
+					}
 				}
-				if g4Btn(c.Key("lg-pause"), p, g4B{v: g4Outline, sm: true, icon: lgIPause, iconSize: 11, label: label, spin: st.busy == "pause", disabled: st.busy != ""}).Clicked() {
-					a.lgOpDo(v, "pause", "pause", map[string]any{"paused": !op.Paused}, nil)
+				if op.Paused {
+					a.lgResumeBtn(c, p, v)
+				} else {
+					words := i18n.T("legion.pause", "Pause all")
+					tip := words + "\n" + i18n.T("legion.pauseTip", "Everyone finishes their current step, then waits.")
+					if g4Btn(c.Key("lg-pause"), p, g4B{v: g4Outline, sm: true, icon: lgIPause, iconSize: 11, tip: tip, iconOnly: true, spin: st.busy == "pause", disabled: st.busy != ""}).Label(words).Clicked() {
+						a.lgOpDo(v, "pause", "pause", map[string]any{"paused": true}, nil)
+					}
 				}
 			})
 			if len(op.Rounds) > 0 {
@@ -1086,6 +1148,9 @@ func lgFeedText(v *api.LegionOpView, it api.LegionFeedItem) string {
 	case "withdraw":
 		return i18n.T("legion.feed.withdraw", "withdrawn")
 	case "pause":
+		if d("stop") == "1" {
+			return i18n.T("legion.feed.stopped", "The squad was stopped")
+		}
 		if d("paused") == "1" {
 			return i18n.T("legion.feed.paused", "The squad paused")
 		}
@@ -1631,7 +1696,7 @@ func (a *App) lgSquadBar(c *ui.Context, p *theme.Palette, ref string, side float
 				where = i18n.T("legion.bar.round", "Round {{n}}/{{of}}", "n", strconv.Itoa(op.Round), "of", strconv.Itoa(len(op.Rounds)))
 			}
 			if op.Paused {
-				where = i18n.T("legion.op.paused", "Paused")
+				where = lgPausedText(op)
 			}
 			if where != "" {
 				ui.Text(c, where).FontSize(12.5).LineHeight(1.4).TextColor(p.MutedForeground).Shrink(0)

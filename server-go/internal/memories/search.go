@@ -42,29 +42,31 @@ import (
 type Rewriter func(ctx context.Context, query string) (string, error)
 
 // rewriteInstructions is rewriteQueryForMemorySearch's instructions, verbatim.
-const rewriteInstructions = `You are a query optimizer for semantic memory search. Transform the user's message into English search terms.
+const rewriteInstructions = `You are a query optimizer for semantic memory search. Turn the user's message into the words the wanted memory would be written in.
 
 ## Key Rules
-1. ALWAYS output in English, regardless of input language
+1. Write in the language of the user's message. Memories are kept in the language they were said in, so never translate
 2. Think: what stored facts would answer this question?
-3. Memories are stored like: "User's name is John", "User works as engineer", "User likes Python"
-4. For broad queries about the user, list multiple specific attributes
+3. Memories are stored like: "User's name is John", "用户在用 Go 重写支付服务", "The team chose PostgreSQL over MongoDB on 2026-03-02"
+4. Keep names, project names, file names, code identifiers, versions, error messages, numbers and dates exactly as written
+5. Keep a time range as it was said: "最近一周" stays "最近一周", it is not "this week". Never add a time the message doesn't have
+6. Only a broad question about the user as a person lists several attributes. Any other message keeps its own subject, with nothing narrowed and nothing added
 
 ## Examples
 
-"我叫什么" → "User's name is"
+"我叫什么" → "用户的名字是"
 "What's my job?" → "User works as occupation job"
-"我喜欢吃什么" → "User likes food eat"
-"介绍一下我" → "User's name is, User works as, User likes, User lives in"
-"Help me with React" → "User React programming frontend"
-"我住在哪里" → "User lives in location city"
-"Remember my favorite color?" → "User's favorite color is"
-"你还记得我的爱好吗" → "User's hobbies are, User likes"
-"Tell me about myself" → "User's name is, User works as, User lives in, User likes"
+"介绍一下我" → "用户的名字是，用户的工作是，用户喜欢，用户住在"
 "What do you know about me?" → "User's name, User works, User lives, User likes, User prefers"
+"最近一周我在做什么研发项目" → "用户最近一周在做的研发项目，研发进展"
+"2026年3月2日至6日 支付服务进展" → "2026年3月2日至6日 支付服务进展"
+"Why did we drop MongoDB?" → "decision to drop MongoDB, reason, what replaced it"
+"上次那个 ERR_CONN_RESET 是怎么解决的" → "ERR_CONN_RESET 的原因和解决办法"
+"What's left on parser-v2 since last month?" → "parser-v2 remaining work since last month"
+"Help me with React" → "User React programming frontend"
 
 ## Output
-English only. Match the storage format. No quotes around output.`
+One line, in the language of the user's message. Match the storage format. No quotes around output.`
 
 // QueryRewriter builds the Rewriter on the memory tool model
 // (getMemoryToolModel) and toolgen (getAIModelByProviderId + generateText).

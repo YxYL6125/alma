@@ -1473,6 +1473,21 @@ export function calculateCost(
 }
 
 /**
+ * calculateCost for a usage as Alma records it (usage_records, a message's
+ * metadata.usage): its inputTokens count every token sent, cached ones too.
+ * Those are taken out first, so that each is paid for once. A model without a
+ * cache price of its own pays the input price for them.
+ */
+export function calculateCostOfTotals(usage: TokenUsage, pricing: ModelPricing | undefined): ReturnType<typeof calculateCost> {
+    const read = usage.cachedInputTokens || 0;
+    const write = usage.cacheWriteInputTokens || 0;
+    return calculateCost(
+        { ...usage, inputTokens: Math.max(0, usage.inputTokens - read - write) },
+        pricing && { ...pricing, cacheRead: pricing.cacheRead || pricing.input, cacheWrite: pricing.cacheWrite || pricing.input }
+    );
+}
+
+/**
  * Calculate cost for a model given token usage
  * Convenience function that combines getModelPricing and calculateCost
  */

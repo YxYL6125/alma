@@ -1585,6 +1585,7 @@ func (t *turn) stream() (*nodebridge.TurnOutcome, *nodebridge.TurnError) {
 		notification  string
 		autoContinues int
 		maxAutoCont   = maxAutoContinue()
+		brokenOff     = 0 // replies asked for again because they broke off
 		announced     int
 		brokenLeaks   int
 		cutStreak     int
@@ -1610,7 +1611,15 @@ func (t *turn) stream() (*nodebridge.TurnOutcome, *nodebridge.TurnError) {
 	// G4a: what Go's own turns recorded is in Go's ledger, not Node's.
 	traceInGo := TraceInGoEnabled()
 	turnHash := t.systemHash()
-	thinkingBound := bindsThinking(p.EffectiveProviderType)
+	// The provider's own type decides whether thinking is bound to the prefix:
+	// effectiveProviderType is only the SDK family speaking the wire, and
+	// kimi-coding-plan's is "anthropic" (goTurnSdkTypes), which made
+	// bindsThinking(effectiveProviderType) always true for a Kimi plan.
+	providerType := p.EffectiveProviderType
+	if p.Provider != nil && p.Provider.Type != "" {
+		providerType = p.Provider.Type
+	}
+	thinkingBound := bindsThinking(providerType)
 	isStaleThinking := func(sig string) bool {
 		if !thinkingBound {
 			return false
@@ -2412,7 +2421,15 @@ func (t *turn) stream() (*nodebridge.TurnOutcome, *nodebridge.TurnError) {
 		}
 		announces := tools != nil && len(tools.Tools) > 0 && announced < maxAnnouncedContinues && announcedNextStep(last)
 		rewrite := brokenLeak.Load() && brokenLeaks < maxBrokenLeakContinues
-		if acpHost == nil && !geminiCompletion && last != nil && autoContinues < maxAutoCont && !steerSwitch && (shouldAutoContinue(last, cut) || announces || rewrite) {
+		// Tools ran, and then the reply stopped in the middle of its thinking:
+		// the turn looked finished and nothing said it wasn't. (With nothing
+		// done yet the turn is retried whole, as LLM_EMPTY_STREAM below.)
+		brokeOff := last != nil && brokenOff < maxBrokenOffReasks && stepBrokeOff(steps, last.Text()) &&
+			latest != nil && hasExecutedToolWork(latest.Parts)
+		if brokeOff {
+			brokenOff++
+		}
+		if acpHost == nil && !geminiCompletion && last != nil && autoContinues < maxAutoCont && !steerSwitch && (shouldAutoContinue(last, cut) || announces || rewrite || brokeOff) {
 			autoContinues++
 			nudge := "Your turn ended before the task was finished. Continue working from where you left off until it is fully complete."
 			switch {

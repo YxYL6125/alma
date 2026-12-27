@@ -159,6 +159,13 @@ func hdcCheckedModel(l herdr.AgentLaunch, st *herdr.AgentSettings, cur string, c
 		return matches[0]
 	}
 	if len(matches) > 1 {
+		// The configured model itself first: its gateway prefix may be more
+		// than one segment ("mini-gpt/codex/gpt-6.3-astra").
+		for _, id := range matches {
+			if strings.EqualFold(id, l.CurrentModel) {
+				return id
+			}
+		}
 		if prov, _, ok := strings.Cut(strings.ToLower(l.CurrentModel), "/"); ok && prov != "" {
 			want := prov + suffix
 			for _, id := range matches {
@@ -341,8 +348,11 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 	case "codex":
 		v.opts = opts
 		v.checked = hdcCheckedModel(opts, st, cur, false)
-		if cur != "" {
-			v.levels = opts.Levels(cur, spec.DefaultEfforts) // /model needs the model a level goes with
+		// The transcript names a gateway's model without its prefix, and
+		// /model takes only the listed name: levels and the switch go by the
+		// entry (Discord: 尉迟恭).
+		if v.checked != "" {
+			v.levels = opts.Levels(v.checked, spec.DefaultEfforts) // /model needs the model a level goes with
 		}
 		switchTo := a.hdcCodexSwitchOpt(ps, opts)
 		v.setModel = func(id string) {
@@ -351,7 +361,7 @@ func (a *App) hdcModelPickers(c *ui.Context, p *theme.Palette, ps *hdcPaneSt, d 
 			d.picker.continueAfterPick = false
 			switchTo(id, "", shouldContinue)
 		}
-		v.setEffort = func(lv string) { switchTo(cur, lv, false) }
+		v.setEffort = func(lv string) { switchTo(v.checked, lv, false) }
 		if onModel != nil {
 			v.actions = append(v.actions, hdsPickerAction{key: "more", label: i18n.T("herdr.info.moreModels", "More in Codex…"), icon: hdciSquareTerminal, do: onModel})
 		}

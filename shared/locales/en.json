@@ -3089,6 +3089,7 @@
             "deliverAlma": "Results stay in the task's chat.",
             "chatId": "Chat ID",
             "noChats": "No chats yet: message the bot once, or type a chat ID.",
+            "noPluginChats": "No chat is allowed yet: allow one in Settings → Channels.",
             "weixin": "WeChat",
             "saved": "Saved",
             "new": "New task",
@@ -4285,6 +4286,7 @@
             },
             "channels": "Channels",
             "channelsHint": "Chats here continue this bot's conversation in Alma — one context everywhere.",
+            "pluginChatsHint": "A plugin's chats keep a conversation of their own with it.",
             "unbind": "Unbind",
             "noChannels": "No chats yet — message the Telegram, Discord, Feishu or WeChat bot first.",
             "bindById": "Add by chat ID…",
@@ -8145,7 +8147,8 @@
             "last": "Last operation",
             "mvp": "MVP {{name}}",
             "retreat": "Retreat",
-            "paused": "Paused"
+            "paused": "Paused",
+            "stopped": "Stopped"
         },
         "role": {
             "cmd": "Commander",
@@ -8301,6 +8304,9 @@
             "ignore": "Leave it"
         },
         "pause": "Pause all",
+        "pauseTip": "Everyone finishes their current step, then waits.",
+        "stop": "Stop all",
+        "stopTip": "Ends everyone's current step. Nobody goes on until you resume.",
         "resume": "Resume",
         "ask": {
             "title": "asks",
@@ -8326,6 +8332,7 @@
             "reinforce": "reinforces {{name}}",
             "withdraw": "withdrawn",
             "paused": "The squad paused",
+            "stopped": "The squad was stopped",
             "resumed": "The squad resumed",
             "failed": "Debrief: {{n}} of {{of}} objectives failed",
             "debrief": "Debrief"

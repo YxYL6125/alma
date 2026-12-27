@@ -3071,6 +3071,7 @@
       "deliverAlma": "Sonuçlar görevin sohbetinde kalır.",
       "chatId": "Sohbet Kimliği",
       "noChats": "Henüz sohbet yok: bota bir kez mesaj gönderin veya bir sohbet kimliği yazın.",
+      "noPluginChats": "Henüz izin verilen sohbet yok: Ayarlar → Kanallar bölümünden birine izin verin.",
       "weixin": "WeChat",
       "saved": "Kaydedildi",
       "new": "Yeni görev",
@@ -4247,6 +4248,7 @@
       },
       "channels": "Kanallar",
       "channelsHint": "Buradaki sohbetler, Alma'da bu botun konuşmasını devam ettirir — her yerde tek bir bağlam.",
+      "pluginChatsHint": "Eklenti sohbetleri botla ayrı bir konuşma sürdürür.",
       "unbind": "Bağlantıyı Kes",
       "noChannels": "Henüz sohbet yok — önce Telegram, Discord, Feishu veya WeChat botuna mesaj gönderin.",
       "bindById": "Sohbet ID'siyle ekle…",
@@ -8094,7 +8096,8 @@
       "last": "Son operasyon",
       "mvp": "MVP {{name}}",
       "retreat": "Geri çekil",
-      "paused": "Duraklatıldı"
+      "paused": "Duraklatıldı",
+      "stopped": "Durduruldu"
     },
     "role": {
       "cmd": "Komutan",
@@ -8250,6 +8253,9 @@
       "ignore": "Bırak"
     },
     "pause": "Tümünü duraklat",
+    "pauseTip": "Herkes o anki adımını bitirir, sonra bekler.",
+    "stop": "Tümünü durdur",
+    "stopTip": "Herkesin o anki işini hemen bitirir. Siz devam ettirene kadar kimse çalışmaz.",
     "resume": "Devam et",
     "ask": {
       "title": "sorar",
@@ -8275,6 +8281,7 @@
       "reinforce": "{{name}} destekleniyor",
       "withdraw": "çekildi",
       "paused": "Takım duraklatıldı",
+      "stopped": "Takım durduruldu",
       "resumed": "Takım devam etti",
       "failed": "Değerlendirme: {{n}} / {{of}} hedef başarısız",
       "debrief": "Değerlendirme"

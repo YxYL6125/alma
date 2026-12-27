@@ -33,6 +33,7 @@ type msgUIState struct {
 	compact  map[string]bool // a compaction divider's summary is open
 	collapse map[string]*msgCollapseState
 	derived  map[string]*msgDerived
+	sig      []byte            // msgDerive's, written over each time
 	failed   map[string]string // a row that panicked: the error boundary
 
 	cullAtEnd bool // the chat list building this row was at its end (msg_toolcull.go)
@@ -413,6 +414,7 @@ func msgThousands(n int) string {
 // cp is a compaction inside this reply (cp_inline.go), drawn where it kept
 // the reply from.
 func (a *App) msgAssistant(c *ui.Context, p *theme.Palette, ts *threadState, m *api.Message, cp *api.Message, streaming, hovered bool) {
+	defer a.msgPassFor(m)() // msg_pass.go
 	d := a.msgDerive(m, streaming)
 	s := a.msgMarkdown(p)
 	a.w5Floor(m, streaming, ui.Column(c)).Children(func() { // w5_floor.go: useLiveHeightFloor's box

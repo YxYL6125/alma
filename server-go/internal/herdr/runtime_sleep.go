@@ -35,6 +35,7 @@ func (r *Runtime) newSleepSweep() *SleepSweep {
 		MaySweep:   r.maySweep,
 		Follow:     r.followState,
 		LastActive: r.sweepLastActive,
+		UsedWithin: r.usedWithin,
 		Viewed:     r.Use.Viewed,
 		Closing:    r.Use.Closing,
 		Restarting: r.Restarting,
@@ -84,6 +85,20 @@ func (r *Runtime) sweepLastActive(p *jsonx.Object) (float64, bool) {
 	}
 	r.Transcripts.Prepare(id)
 	return r.paneLastActive(p)
+}
+
+// usedWithin is whether a pane's chat was used, or its transcript written,
+// less than idle ms ago: what sweepLastActive would say, without the look
+// at every file its subagents and tools left beside it. A chat in use is
+// asked about each minute and has thousands of them (postmortem 680). A WSL
+// chat always goes the long way, which brings its copy up to date.
+func (r *Runtime) usedWithin(p *jsonx.Object, idle float64) bool {
+	id, _ := p.Val("pane_id").(string)
+	if r.Router.remoteAddress(id) != "" {
+		return false
+	}
+	at, _, ok := r.paneWritten(id)
+	return ok && r.o.Now()-at < idle
 }
 
 // machinePs is `ps` on one of hc's machines ("" when it can't be asked).

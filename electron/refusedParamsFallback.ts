@@ -17,6 +17,8 @@
  * Mirrors server-go/internal/turns/refusedparams.go.
  */
 
+import { thinkingOffFields } from './thinking-off';
+
 const MAX_RETRIES = 4;
 
 /** The fields Alma adds on its own that a reply does not need. */
@@ -34,7 +36,18 @@ const DROPPABLE = new Set([
     'reasoning.summary',
     'verbosity',
     'text.verbosity',
+    'thinking',
+    'enable_thinking',
 ]);
+
+/**
+ * What thinking-off.ts sends for Off. A model that cannot stop thinking refuses
+ * the switch in words of its own ("only supports thinking mode"), so an error
+ * that speaks of thinking is enough: it thinks, as it did when Off sent
+ * nothing, and the message gets through.
+ */
+const THINKING_OFF_PARAMS = ['thinking', 'enable_thinking', 'reasoning.effort=none'];
+const REFUSED_OFF_RE = /think|reasoning|effort|\bnone\b/i;
 
 /** LiteLLM: does not support parameters: ['a', 'b'] (a dict in old versions). */
 const LIST_RE = /not support param(?:eter)?s?:?\s*[[{]([^\]}]*)[\]}]/gi;
@@ -70,27 +83,38 @@ export function unsupportedParams(text: string): string[] {
 /**
  * Takes the named fields out of a request body; the names that were in it.
  * A tool_choice that asks for more than "auto" (which is what leaving it out
- * means) stays.
+ * means) stays, and so does a thinking switch that is not off. `a.b=v` names
+ * the field only while it is v.
  */
 function dropParams(body: Record<string, unknown>, names: readonly string[]): string[] {
     const dropped: string[] = [];
     for (const n of names) {
+        const [path, only] = n.split('=');
         let at = body;
-        let field = n;
-        const dot = n.indexOf('.');
+        let field = path;
+        const dot = path.indexOf('.');
         if (dot > 0) {
-            const parent = body[n.slice(0, dot)];
+            const parent = body[path.slice(0, dot)];
             if (!parent || typeof parent !== 'object' || Array.isArray(parent)) continue;
             at = parent as Record<string, unknown>;
-            field = n.slice(dot + 1);
+            field = path.slice(dot + 1);
         } else if (n === 'reasoning_effort' && !(n in body)) {
             field = 'reasoning'; // the Responses API's name for it
         }
-        if (!(field in at) || (field === 'tool_choice' && at[field] !== 'auto')) continue;
+        if (!(field in at) || (field === 'tool_choice' && at[field] !== 'auto') || !thinkingSwitchOff(field, at[field])) continue;
+        if (only !== undefined && at[field] !== only) continue;
         delete at[field];
+        if (dot > 0 && !Object.keys(at).length) delete body[path.slice(0, dot)];
         dropped.push(n);
     }
     return dropped;
+}
+
+/** A thinking switch goes only when it says off; one that turns thinking on is what the user picked. Other fields always pass. */
+function thinkingSwitchOff(field: string, value: unknown): boolean {
+    if (field === 'thinking') return !!value && typeof value === 'object' && (value as { type?: unknown }).type === 'disabled';
+    if (field === 'enable_thinking') return value === false;
+    return true;
 }
 
 const refused = new Map<string, string[]>();
@@ -116,7 +140,8 @@ export function wrapFetchWithRefusedParams(modelId: string, baseFetch: typeof fe
                 .clone()
                 .text()
                 .catch(() => '');
-            const dropped = dropParams(body, unsupportedParams(text));
+            let dropped = dropParams(body, unsupportedParams(text));
+            if (!dropped.length && REFUSED_OFF_RE.test(text) && thinkingOffFields(modelId)) dropped = dropParams(body, THINKING_OFF_PARAMS);
             if (!dropped.length) return res;
             console.log(`[RefusedParams] ${new URL(url).host} does not take ${dropped.join(', ')} for ${modelId}: sent again without`);
             refused.set(key, [...(refused.get(key) ?? []), ...dropped]);

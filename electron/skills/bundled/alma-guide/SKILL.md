@@ -24,6 +24,9 @@ Order of trust when answering:
 4. Only then search the app's files. Don't guess a menu path: if none of the
    above names it, say you're not sure where it is.
 
+Most of these questions need one or two lookups. When they are answered, stop:
+don't go on to read Alma's own program files or change other settings.
+
 ## Desktop app
 
 ### Window layout
@@ -182,7 +185,10 @@ Sections, top to bottom, with what each holds:
 - **Permissions** — the operating system permissions Alma needs
   (Accessibility, Screen Recording). Tool approval is under General ›
   Permission Request.
-- **Usage** — tokens and cost (Cmd/Ctrl+U opens it).
+- **Usage** — tokens and cost (Cmd/Ctrl+U opens it). In Bash,
+  `alma usage --since 1d --by model` (or `--by day`) prints the same numbers;
+  that one command answers "how much did this use", no need to open the
+  database or the app's files.
 - **About** — version and updates (Check for Updates).
 
 The search field at the top of Settings filters sections by name.

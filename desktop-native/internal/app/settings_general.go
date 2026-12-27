@@ -521,6 +521,11 @@ type pickRow struct {
 	auto      bool
 
 	provType, provIcon string // w7: the group header's ProviderLogo
+
+	// pid is a provider header's key in collapsedModelProviders: a click
+	// folds its models, here and in the composer's picker (X: @0x0000001b).
+	pid    string
+	folded bool
 }
 
 // modelSelector is the shared shape of ToolModelSelector and
@@ -715,7 +720,14 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 		}
 	}
 	for _, id := range order {
-		rows = append(rows, pickRow{header: names[id], provType: groups[id][0].ProviderType, provIcon: groups[id][0].ProviderIcon})
+		h := pickRow{header: names[id], provType: groups[id][0].ProviderType, provIcon: groups[id][0].ProviderIcon}
+		if q == "" { // a search shows every match
+			h.pid, h.folded = id, a.cmpProviderCollapsed(id)
+		}
+		rows = append(rows, h)
+		if h.folded {
+			continue
+		}
 		g := groups[id]
 		for i := range g {
 			if g[i].Key() == eff && i > 0 {
@@ -817,13 +829,22 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 				si := 0
 				for i, r := range rows {
 					if r.header != "" {
-						ui.Row(c.Key(fmt.Sprint("h", i))).Height(32).Padding(0, sgIconX).Gap(sgIconX).AlignItems(ui.Center).Children(func() {
+						hdr := a.pickHeader(c, p, st, r, fmt.Sprint("h", i))
+						hdr.Height(32).Padding(0, sgIconX).Gap(sgIconX).AlignItems(ui.Center).Children(func() {
 							if r.favorites {
 								ui.Icon(c, siStar).Size(13, 13).Padding(sgTextY).TextColor(p.MutedForeground)
 							} else {
 								provLogo(c, p, r.provType, r.provIcon, 13, p.Foreground.Alpha(0.4)) // w7
 							}
 							ui.Text(c, r.header).FontSize(textXs).FontWeight(500).LineHeight(lhXs).TextColor(p.MutedForeground)
+							if r.pid != "" {
+								ic := luChevronDown
+								if r.folded {
+									ic = luChevronRight
+								}
+								ui.Spacer(c)
+								ui.Icon(c, ic).Size(12, 12).Shrink(0).TextColor(p.MutedForeground)
+							}
 						})
 						continue
 					}
@@ -884,6 +905,22 @@ func (a *App) modelPopover(c *ui.Context, p *theme.Palette, st *modelPick, trig 
 	if open && !shown {
 		st.open = false
 	}
+}
+
+// pickHeader is a header's row: a provider's folds its models on a click.
+func (a *App) pickHeader(c *ui.Context, p *theme.Palette, st *modelPick, r pickRow, key string) ui.Element {
+	if r.pid == "" {
+		return ui.Row(c.Key(key))
+	}
+	b := ui.ButtonBase(c.Key(key)).Justify(ui.Start).Radius(radiusSm).Label(r.header)
+	if b.Clicked() {
+		a.cmpToggleProvider(r.pid)
+		st.focused = false // typing goes on searching
+	}
+	if b.Hovered() {
+		b.Background(p.Muted.Alpha(0.5))
+	}
+	return b
 }
 
 func rowLabel(r pickRow) string {

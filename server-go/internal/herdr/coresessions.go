@@ -530,6 +530,8 @@ type sessPane struct {
 	pid      float64
 	argv     []string
 	cwd      string
+	// codexCwd is the folder its Codex files its thread under (codexFolder).
+	codexCwd string
 	agent    string
 	session  *jsonx.Object
 	status   string
@@ -551,7 +553,7 @@ func (p *sessPane) kind() string {
 }
 
 func (p *sessPane) codex() herdrtranscript.CodexPane {
-	c := herdrtranscript.CodexPane{PaneID: p.id, Cwd: p.cwd, Agent: p.agent, Status: p.status}
+	c := herdrtranscript.CodexPane{PaneID: p.id, Cwd: p.codexCwd, Agent: p.agent, Status: p.status}
 	if p.session != nil {
 		a, _ := strAt(p.session, "agent")
 		c.Session = &herdrtranscript.CodexPaneSession{Agent: a, Value: p.value()}
@@ -568,7 +570,7 @@ func (s *CoreSessions) paneOf(t *jsonx.Object) *sessPane {
 	// On Windows the foreground is the shell whatever runs in it: a pi's
 	// pid and command line are its own process's, under it.
 	pid, argv, _ := s.piPidOf(t, agent)
-	p := &sessPane{id: addressOf(t), pid: pid, argv: argv, cwd: cwdOf(t), agent: agent, t: t}
+	p := &sessPane{id: addressOf(t), pid: pid, argv: argv, cwd: cwdOf(t), codexCwd: cwdOf(t), agent: agent, t: t}
 	by, _ := labelOf(t, FoundByLabel)
 	if !(agent == "codex" && by != FoundBy) {
 		p.session = s.sessionOf(t, agent)
@@ -578,6 +580,9 @@ func (s *CoreSessions) paneOf(t *jsonx.Object) *sessPane {
 		p.launched = s.piLaunchedAs(p.id, pid, p.value())
 	}
 	p.ext = s.piExtSession(t, agent, pid)
+	if agent == "codex" {
+		p.codexCwd = s.codexFolder(t)
+	}
 	return p
 }
 

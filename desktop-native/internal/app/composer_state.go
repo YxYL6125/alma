@@ -1525,7 +1525,7 @@ func (a *App) cmpSendNow(key string) {
 			a.cmp.sendAll = map[string]bool{}
 		}
 		a.cmp.sendAll[key] = true
-		a.stop(key)
+		a.stopWith(key, true)
 		return // the generating→false transition flushes
 	}
 	if a.cmpCompacting(key) {

@@ -48,7 +48,8 @@ import { databaseService, type MCPServer, type Provider } from '../database-sqli
 import { agentTracingService } from '../services/agentTracingService';
 import { acpSessionManager, type ACPSessionConfig } from '../acp-session-manager';
 import { resolveAcpSpawn } from '../acp-utils';
-import { acpAgentKeyEnv, acpAuthMethodFor } from '../acp-launch';
+import { acpAgentKeyEnv, acpAgentModelId, acpAuthMethodFor } from '../acp-launch';
+import { syncAcpSubagentSession, type AcpLanguageModelLike } from '../acp-session-model';
 import { resolveSpawnableCommand } from '../windows-spawn-utils';
 import { buildClaudeCodeAgentEnv } from './agentSpawnEnv';
 import { getShellInfo, isPwsh } from '../shellDetector';
@@ -259,13 +260,6 @@ function getLocalApiServerPort(): number | null {
         console.warn('[Agent] Failed to read API spec for local server port:', error);
         return null;
     }
-}
-
-function normalizeACPModelId(modelId: string): string {
-    if (modelId.includes('(') || /^[A-Z]/.test(modelId)) {
-        return modelId.split(/[\s(]/)[0].toLowerCase();
-    }
-    return modelId;
 }
 
 function requireLocalApiServerPort(providerName: string): number {
@@ -1500,8 +1494,19 @@ async function executeWithACPProvider(
             console.warn(`[Agent] Failed to initialize ACP session for ${provider.name}:`, error);
         }
 
-        const normalizedModelId = normalizeACPModelId(modelId);
-        const acpModel = normalizedModelId === 'default' ? acpProvider.languageModel() : acpProvider.languageModel(normalizedModelId);
+        // The id is not handed to languageModel(id): see acp-session-model.ts.
+        const acpModel = acpProvider.languageModel();
+        const session = await syncAcpSubagentSession(acpModel as unknown as AcpLanguageModelLike, {
+            modelId: acpAgentModelId(provider.acpCommand, modelId),
+            // A profile's effort goes with the profile's own model; a call's own always counts.
+            effort: task.model?.trim() || task.reasoningEffortFromCaller ? task.reasoningEffort : undefined,
+        });
+        for (const note of session.notes) {
+            console.warn(`[Agent] ${provider.name} (${task.id}): ${note}`);
+            appendTaskMessage(task.id, 'system', `⚠️ ${note}`);
+        }
+        if (session.effort) appendTaskMessage(task.id, 'system', `Reasoning effort: ${session.effort}`);
+        labelSubagentContext(context, `${provider.id}:${modelId}`, session.effort);
         const result = streamText({
             model: acpModel,
             messages: [

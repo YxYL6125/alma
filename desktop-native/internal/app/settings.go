@@ -717,7 +717,7 @@ func (a *App) SettingsView(c *ui.Context) {
 			a.settingsSidebar(c, p, mac)
 			a.settingsMain(c, p)
 		})
-		a.w3SettingsChrome(c) // w3_settings.go: title band, controls, frame
+		a.w3SettingsChrome(c, p) // w3_settings.go: title band, controls, frame
 		if webBuild {
 			// A browser stacks windows in its tab, with no frame to close
 			// this one by: Esc or this button goes back to the chat.

@@ -250,7 +250,11 @@ func (s *Service) OrdersFor(ref string) string {
 		if n := len(op.Rounds); n > 0 {
 			where = "round " + strconv.Itoa(op.Round) + " of " + strconv.Itoa(n)
 		}
-		if op.Paused {
+		goesOn := "\nThe operation is on until `alma legion debrief`: end no turn with work left and nobody at it."
+		if op.stopped() {
+			where += ", stopped by the user"
+			goesOn = "\nThe user stopped the operation, and everybody in it: nobody works, and you start nobody and send nothing. If what they say now asks for work on it, run `alma legion resume` first, then do it; if it is only a question, answer it and leave the operation stopped."
+		} else if op.Paused {
 			where += ", paused"
 		}
 		asked := ""
@@ -264,7 +268,7 @@ func (s *Service) OrdersFor(ref string) string {
 		}
 		return "<legion-orders>\nYou command the squad " + x.Name + " (" + where + "). The task, in the user's words; keep to every limit it sets:\n" + cut(op.Task, ordersTask) +
 			"\nStanding orders, for the whole operation:\n" + bullets(standingOrders(x.Orders, almaLed(op.Lead))) + asked +
-			"\nThe operation is on until `alma legion debrief`: end no turn with work left and nobody at it.\n</legion-orders>"
+			goesOn + "\n</legion-orders>"
 	}
 	return ""
 }

@@ -81,6 +81,7 @@ type App struct {
 	post       func(func()) // tests: where update sends work when there is no window
 	postQuiet  func(func()) // tests: where updateIf sends it, not redrawing
 	qh         quitHold     // ux14_quithold.go
+	msgPass    msgPass      // msg_pass.go
 	client     *api.Client
 	swarmBell  hdcBell // hdc_swarm.go: rung on swarm_changed
 	socket     *api.Socket
@@ -434,6 +435,7 @@ func (a *App) updateMainOnly(fn func()) {
 
 // onSocketEvent takes an event of /ws/threads, from the socket's goroutine.
 func (a *App) onSocketEvent(ev api.Event) {
+	ev.Read()
 	if ev.Type == "message_delta" && a.win != nil {
 		a.sfDelta(ev) // sf_frames.go: a frame only for a chat on screen
 		return

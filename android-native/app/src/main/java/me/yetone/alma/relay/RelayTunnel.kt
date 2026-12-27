@@ -13,6 +13,7 @@ package me.yetone.alma.relay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -135,6 +136,9 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     private var heartbeat: Job? = null
     /** The dials in progress (the connect races two), cancelled by a teardown. */
     private val dialing = mutableSetOf<Job>()
+    /** A relay dial begun on resume beside a link that hadn't answered yet
+     *  (see [ResumeRace]); when that link fails, the next connect takes it. */
+    private var resumeDial: Deferred<Link>? = null
     private var epoch = 0
     private var lastBulkSend: Long? = null
     private var lastProgress = now()
@@ -292,11 +296,12 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         val DIAL_RETRY_DELAYS = longArrayOf(500, 700, 1_000, 1_000, 2_000, 3_000)
         const val RELAY_HANDSHAKE_TIMEOUT = 20_000L
         /** A relay handshake still pending after this gets a second
-         *  connection alongside it, and the first to finish wins. On cellular
-         *  (worse through a proxy app) one stalled flow otherwise held the
-         *  first connect for the whole [RELAY_HANDSHAKE_TIMEOUT]. */
+         *  connection alongside it, then a third, and the first to finish
+         *  wins. On cellular (worse through a proxy app) one stalled flow
+         *  otherwise held the first connect for the whole
+         *  [RELAY_HANDSHAKE_TIMEOUT]. */
         const val RELAY_HEDGE_DELAY = 2_000L
-        const val RELAY_DIAL_ATTEMPTS = 2
+        const val RELAY_DIAL_ATTEMPTS = 3
         /** While waiting to switch off a busy relay, if zero frames arrive for
          *  this long and no upload is draining, treat the relay as stalled and
          *  switch immediately (mirrors iOS stalledRelaySwitchAfter). */
@@ -336,6 +341,8 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         @Volatile var rtcEnabled = true
         /** How long a direct link gets to answer a ping when the app comes back. */
         const val DIRECT_RESUME_PING_TIMEOUT = 1_500L
+        /** Frames this far apart are still one answer coming in ([stillBusy]). */
+        const val STILL_COMING = 1_000L
         /** A relay round trip older than this no longer speaks for the relay. */
         const val RELAY_RTT_MAX_AGE = 900_000L
         /** On the tailnet road, when to time the relay against it. */
@@ -746,7 +753,10 @@ class RelayTunnel(private val origin: URI, private val code: String) {
                 val started = now()
                 // The round trip a slow relay shows up in (Discord: starryard:
                 // behind a Cloudflare proxy, every chat opened slowly).
-                return dial(url, TunnelRoute.Relay, RELAY_HANDSHAKE_TIMEOUT, null).also {
+                val begun = resumeDial?.takeIf { it.isActive || ResumeRace.up(it) != null }
+                resumeDial = null
+                val link = if (begun != null) awaitDial(begun) else dial(url, TunnelRoute.Relay, RELAY_HANDSHAKE_TIMEOUT, null)
+                return link.also {
                     Log.relay.info("route: relay ${url.host}${if (url.port > 0) ":${url.port}" else ""} in ${now() - started}ms (rtt ${it.rttMs}ms)")
                 }
             } catch (e: DialError.Unreachable) {
@@ -962,7 +972,15 @@ class RelayTunnel(private val origin: URI, private val code: String) {
             Log.relay.info("route: WebRTC hole failed on this network; left out for ${RTC_FAILURE_MEMORY / 1000}s")
             rtcFailures[net.key] = now()
         }
+        // A new relay link already on its way serves the connect that follows:
+        // what it has waited so far isn't waited again.
+        val begun = resumeDial.takeIf { state == TunnelState.Ready }
+        if (begun != null) resumeDial = null
         teardown(reason, cause, detail)
+        if (begun != null) {
+            resumeDial = begun
+            scope.launch { runCatching { connect() } }
+        }
     }
 
     /** `cause` says why, for the log and the Mac (see [LinkDropCause]). */
@@ -979,6 +997,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         if (lived != null || cause == LinkDropCause.DialFailed || cause == LinkDropCause.Handshake) drops.record(dropped)
         epoch += 1
         dialing.toList().forEach { it.cancel() }; dialing.clear()
+        dropResumeDial()
         receiveLoop?.cancel(); receiveLoop = null
         heartbeat?.cancel(); heartbeat = null
         lanUpgrade?.cancel(); lanUpgrade = null
@@ -1061,6 +1080,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         if (lived != null) drops.record(dropped)
         epoch += 1
         dialing.toList().forEach { it.cancel() }; dialing.clear()
+        dropResumeDial()
         receiveLoop?.cancel(); receiveLoop = null
         heartbeat?.cancel(); heartbeat = null
         lanUpgrade?.cancel(); lanUpgrade = null
@@ -1222,22 +1242,29 @@ class RelayTunnel(private val origin: URI, private val code: String) {
     /** Open `url` and run the handshake over it, relay or direct alike.
      *  Cancelled by a teardown while in flight. Settles by `timeoutMs` (plus
      *  [DIAL_DEADLINE_SLACK]) whatever the socket does, and on the relay a
-     *  second attempt joins after [RELAY_HEDGE_DELAY] (see HedgedDial.kt). */
-    private suspend fun dial(url: URI, route: TunnelRoute, timeoutMs: Long, net: NetworkSnapshot?): Link {
+     *  second and a third attempt join, [RELAY_HEDGE_DELAY] apart (see
+     *  HedgedDial.kt). */
+    private suspend fun dial(url: URI, route: TunnelRoute, timeoutMs: Long, net: NetworkSnapshot?): Link =
+        awaitDial(startDial(url, route, timeoutMs, net))
+
+    private fun startDial(url: URI, route: TunnelRoute, timeoutMs: Long, net: NetworkSnapshot?): Deferred<Link> {
         val attempts = if (route == TunnelRoute.Relay) RELAY_DIAL_ATTEMPTS else 1
-        val attempt = scope.async(Dispatchers.IO) {
+        return scope.async(Dispatchers.IO) {
             try {
                 HedgedDial.run(
                     attempts = attempts,
                     staggerMs = RELAY_HEDGE_DELAY,
                     deadlineMs = timeoutMs + DIAL_DEADLINE_SLACK,
                     discard = { it.ws.cancel() },
-                    onLaunch = { n -> if (n > 0) Log.relay.info("${route.name.lowercase()} handshake slow; trying a second connection alongside") },
+                    onLaunch = { n -> if (n > 0) Log.relay.info("${route.name.lowercase()} handshake slow; trying another connection alongside") },
                 ) { handshake(url, route, timeoutMs, net) }
             } catch (e: HedgedDial.Timeout) {
                 throw DialError.Failed(if (route == TunnelRoute.Relay) "Encrypted relay connection timed out" else "Direct connection timed out")
             }
         }
+    }
+
+    private suspend fun awaitDial(attempt: Deferred<Link>): Link {
         dialing.add(attempt)
         try {
             return attempt.await()
@@ -1374,6 +1401,7 @@ class RelayTunnel(private val origin: URI, private val code: String) {
 
     private fun install(l: Link) {
         val myEpoch = epoch
+        dropResumeDial()
         link = l.ws
         sendStream = l.send
         recvStream = l.recv
@@ -1914,6 +1942,10 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         }
         val myEpoch = epoch
         val pinged = now()
+        val url = relayURL
+        if (route == TunnelRoute.Relay && !uploading && url != null && RoutePreference.current.allowsRelay) {
+            return@withContext checkRelayAlive(ws, url, myEpoch, pinged)
+        }
         // A direct socket answers from the Mac itself within milliseconds
         // or not at all (the Mac restarted, the phone left its Wi-Fi). Its
         // Wi-Fi glyph stays up while this runs, so the old 5 s + 6 s showed
@@ -1921,22 +1953,95 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         val direct = route == TunnelRoute.Direct
         val alive = ping(ws, if (direct) DIRECT_RESUME_PING_TIMEOUT else 5_000)
         if (epoch != myEpoch) return@withContext
-        if (!alive && !isBusy(pinged)) {
+        if (!alive && !stillBusy(pinged)) {
             Log.relay.info("resume: the ${route?.name?.lowercase() ?: "?"} link did not answer in ${now() - pinged}ms")
             fail(if (direct) "Direct connection unresponsive after resume" else "Relay tunnel unresponsive after resume", LinkDropCause.ResumeCheck, "no pong in ${now() - pinged}ms after resume")
             return@withContext
         }
         // A direct link's answer already came from the Mac.
-        if (!direct && !uploading && !reachesMac(6_000)) {
+        if (!direct && !uploading && !macAnswers(6_000)) {
             if (epoch != myEpoch) return@withContext
             fail("The computer stopped answering through the relay", LinkDropCause.ResumeCheck, "the relay answered, the Mac did not in 6s after resume")
             return@withContext
         }
+        aliveAfterResume()
+    }
+
+    private fun aliveAfterResume() {
         Log.relay.info("tunnel alive after resume")
         if (!AppPresence.inBackground) installPresence = AppPresence.capture()
         // Back in the app, maybe back home: look for the Mac nearby now
         // rather than at the next periodic check (as iOS does).
         if (route == TunnelRoute.Relay) scope.launch { tryDirect("resume") }
+    }
+
+    /** [checkAlive] on the relay: a new link is dialed beside the check, so
+     *  that a dead one costs the longer of the two waits, not their sum. */
+    private suspend fun checkRelayAlive(ws: TunnelLink, url: URI, myEpoch: Int, pinged: Long) {
+        dropResumeDial()
+        val away = AppPresence.lastAway
+        var mine: Deferred<Link>? = null
+        val outcome = try {
+            ResumeRace.run(
+                headStartMs = ResumeRace.headStart(away),
+                prove = { silenceAfterResume(ws, pinged) },
+                dial = {
+                    Log.relay.info("resume: back after ${away / 1000}s, the relay link has not answered yet; dialing a new one beside it")
+                    startDial(url, TunnelRoute.Relay, RELAY_HANDSHAKE_TIMEOUT, null).also { mine = it; if (epoch == myEpoch) resumeDial = it else it.cancel() }
+                },
+            )
+        } catch (e: CancellationException) {
+            if (epoch == myEpoch && resumeDial === mine) dropResumeDial()
+            throw e
+        }
+        // The old link ended by itself meanwhile: its [fail] handed the new
+        // one to a connect. Or the network changed, and it is gone.
+        if (epoch != myEpoch) return
+        when (outcome) {
+            ResumeOutcome.Alive -> {
+                dropResumeDial()
+                aliveAfterResume()
+            }
+            is ResumeOutcome.Dead -> fail("Relay tunnel unresponsive after resume", LinkDropCause.ResumeCheck, outcome.why)
+            is ResumeOutcome.Fresh -> {
+                // A second check (or a connect) took over: it settles this.
+                if (resumeDial !== mine) return
+                if (stillBusy(pinged)) {
+                    // Frames are coming in, or a large body went out, after all.
+                    dropResumeDial()
+                    return aliveAfterResume()
+                }
+                Log.relay.info("resume: a new relay link was ready in ${now() - pinged}ms, before the old one answered")
+                resumeDial = null
+                routeSwitch.mark(ROUTE_SWITCH_WINDOW)
+                teardown(ROUTE_SWITCH_REASON, LinkDropCause.ResumeCheck, "no answer in ${now() - pinged}ms after resume, and a new relay link was ready")
+                install(outcome.link)
+            }
+        }
+    }
+
+    /** Null when the relay and the Mac both answer over [ws], else what
+     *  stayed silent. Both are asked at once: one round trip, not two. */
+    private suspend fun silenceAfterResume(ws: TunnelLink, pinged: Long): String? {
+        if (ws.closed) return "the socket was closed on resume"
+        return coroutineScope {
+            val mac = async { uploading || macAnswers(6_000) }
+            if (!ping(ws, 5_000) && !stillBusy(pinged)) {
+                mac.cancel()
+                "no pong in ${now() - pinged}ms after resume"
+            } else if (mac.await() || uploading || stillBusy(pinged)) {
+                null
+            } else {
+                "the relay answered, the Mac did not in 6s after resume"
+            }
+        }
+    }
+
+    private fun dropResumeDial() {
+        val dial = resumeDial ?: return
+        resumeDial = null
+        dial.cancel()
+        ResumeRace.up(dial)?.ws?.cancel()
     }
 
     /** Explicit tap on "Tap to retry": clears cached LAN bans and restarts any pending dial immediately. */
@@ -2021,6 +2126,26 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         }
     }
 
+    /** Does the Mac answer this very question? After a sleep any frame will not
+     *  do, as it does for [reachesMac]: see [stillBusy]. */
+    private suspend fun macAnswers(timeoutMs: Long): Boolean {
+        var answered = false
+        scope.launch {
+            runCatching {
+                val body = requestInternal("GET", "/api/health", emptyMap(), null).second
+                answered = true
+                body.readAll()
+            }
+        }
+        var awake = 0L
+        while (!answered && awake < timeoutMs) {
+            val t0 = now()
+            delay(100)
+            awake += awakeTime(100, now() - t0)
+        }
+        return answered
+    }
+
     private fun noteProgress() {
         lastProgress = now()
     }
@@ -2030,6 +2155,12 @@ class RelayTunnel(private val origin: URI, private val code: String) {
         val b = lastBulkSend ?: return false
         return now() - b < SEND_GRACE
     }
+
+    /** [isBusy] after a sleep. What the phone took in before it slept is read
+     *  on waking, just after the ping: that says nothing about the link now,
+     *  so frames must still be coming. */
+    private fun stillBusy(pinged: Long): Boolean =
+        uploading || (isBusy(pinged) && now() - lastProgress < STILL_COMING)
 
     /** True when the edge answers the ping in time; polled, never awaited. */
     private suspend fun ping(ws: TunnelLink, timeoutMs: Long, rtt: ((Long) -> Unit)? = null): Boolean {

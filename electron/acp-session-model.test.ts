@@ -17,6 +17,7 @@ import {
     syncAcpSessionEffort,
     syncAcpSessionFast,
     syncAcpSessionModel,
+    syncAcpSubagentSession,
     type AcpConfigOption,
     type AcpLanguageModelLike,
 } from './acp-session-model';
@@ -279,6 +280,46 @@ describe('acp-session-model', () => {
             expect(acpEffortCapabilities([])).toEqual({});
             expect(sameAcpEffortLevels(undefined, [])).toBe(true);
             expect(sameAcpEffortLevels(['low'], ['low', 'high'])).toBe(false);
+        });
+
+        it("sets a sub-agent's session up with its model and the effort its Task asked for", async () => {
+            const { model, setSessionConfigOption, state } = fakeClaudeEffortModel();
+            await model.startSession!();
+            expect(await syncAcpSubagentSession(model, { modelId: 'opus[1m]', effort: 'xhigh' })).toEqual({ effort: 'xhigh', notes: [] });
+            expect(setSessionConfigOption.mock.calls.map(([c]) => [c.configId, c.value])).toEqual([
+                ['model', 'opus[1m]'],
+                ['effort', 'xhigh'],
+            ]);
+            // Attaching Alma's tools opens a fresh session: both are set there again.
+            await model.startSession!('tools-added');
+            expect(model.sessionId).toBe('s2');
+            expect(state).toEqual({ model: 'opus[1m]', effort: 'xhigh' });
+        });
+
+        it("leaves a sub-agent on the agent's own effort when none was asked for", async () => {
+            const { model, state } = fakeClaudeEffortModel();
+            await model.startSession!();
+            expect(await syncAcpSubagentSession(model, { modelId: 'default', effort: undefined })).toEqual({ notes: [] });
+            expect(state).toEqual({ model: 'default', effort: 'default' });
+        });
+
+        it("says what a sub-agent's agent did not take, and goes on", async () => {
+            const { model, setSessionConfigOption } = fakeClaudeEffortModel();
+            await model.startSession!();
+            const none = await syncAcpSubagentSession(model, { modelId: 'haiku', effort: 'high' });
+            expect(none.effort).toBeUndefined();
+            expect(none.notes).toEqual(['This agent has no reasoning effort "high" for this model']);
+
+            setSessionConfigOption.mockRejectedValueOnce(new Error('unknown model'));
+            const refused = await syncAcpSubagentSession(model, { modelId: 'gone' });
+            expect(refused.notes).toEqual(['Could not set model "gone": unknown model']);
+        });
+
+        it("keeps a sub-agent's choice for a session that opens later", async () => {
+            const { model, state } = fakeClaudeEffortModel();
+            expect(await syncAcpSubagentSession(model, { modelId: 'opus[1m]', effort: 'low' })).toEqual({ notes: [] });
+            await model.startSession!();
+            expect(state).toEqual({ model: 'opus[1m]', effort: 'low' });
         });
 
         it('applies the effort after the model and skips a reused session already on it', async () => {

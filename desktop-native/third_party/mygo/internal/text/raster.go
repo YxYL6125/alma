@@ -307,6 +307,9 @@ func (s *System) ReadGlyphs(scale float32, opaque bool) GlyphReader {
 	return GlyphReader{s: s, scale: scale, opaque: opaque && s.subpixel}
 }
 
+// Generation is System.Generation. alma patch
+func (r *GlyphReader) Generation() uint64 { return r.s.gen }
+
 // Close lets others use the system. alma patch
 func (r *GlyphReader) Close() { r.s.mu.Unlock() }
 

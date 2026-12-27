@@ -166,7 +166,11 @@ func (a *App) msgToolOnEvent(ev api.Event) {
 	switch ev.Type {
 	case "ptc_inner_call":
 		a.msgPtcOnEvent(ev.Data)
-	case "subagent_message_added", "subagent_message_delta", "subagent_message_completed":
+	case "subagent_message_delta":
+		if d, err := ev.Delta(); err == nil {
+			a.msgSubApply(ev.Type, msgSubEvent{Context: d.Context, Deltas: d.Deltas})
+		}
+	case "subagent_message_added", "subagent_message_completed":
 		a.msgSubOnEvent(ev.Type, ev.Data)
 	case "thread_generating":
 		var d struct {

@@ -186,14 +186,20 @@ type artState struct {
 	// The folder the chat's agent works in now (hd_workdir.go), for
 	// hdWantOwner; hdBad the ones that could not be opened, hdTrees the
 	// project's worktrees.
-	hdWant       string
-	hdWantOwner  string
-	hdWantSig    uint64
-	hdBad        map[string]bool
-	hdTrees      []string
-	hdTerms      map[string]artHdTerm // chats with terminals, by owner (artHdReap)
-	hdReapAt     time.Time
-	hdNoAutoTerm string // fresh lazy chat owner: never auto-open a saved Terminal tab on bind
+	hdWant      string
+	hdWantOwner string
+	hdWantSig   uint64
+	hdBad       map[string]bool
+	hdTrees     []string
+	hdTerms     map[string]artHdTerm // chats with terminals, by owner (artHdReap)
+	hdReapAt    time.Time
+
+	// New chats whose first message made them (artHdGuardNewChat), by owner:
+	// the Terminal never comes up beside one unasked. true until the dock
+	// has been on the chat's folder or the person picked a tab there.
+	// hdShown is the chat last on screen.
+	hdNew   map[string]bool
+	hdShown string
 }
 
 var (
@@ -421,7 +427,9 @@ func (a *App) artSetTab(tab string) {
 	s := a.artS()
 	s.tab = tab
 	s.tabMenuOpen = false
-	s.hdNoAutoTerm = ""
+	if s.hd {
+		a.artHdPicked(s, tab)
+	}
 	artSaveTab(s.wsID, tab)
 }
 
@@ -434,6 +442,9 @@ func (a *App) artSetOpen(open bool) {
 	s.open = open
 	if s.hd {
 		artPrefSet(artHdOpenPref, open)
+		if open {
+			delete(s.hdNew, a.artOwner()) // asked for: a chat like any other
+		}
 	}
 	a.c1ArtOpenChanged(open) // c1_art_session.go
 	// Content mounts 50ms after opening and unmounts 300ms after closing,

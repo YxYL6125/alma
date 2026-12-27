@@ -394,7 +394,7 @@ import { extractTrailingAcpNotices, setAcpPendingNotices } from './acp-system-pr
 import type { LanguageModelV3 } from '@ai-sdk/provider';
 import { acpSummaryLanguageModelV3 } from './acp-summary-model';
 import { handoffGoTurn } from './go-turn-handoff';
-import { resolveAcpLaunch, buildAcpEnv, getAcpInstallHint, acpInitTimeoutMs, purgeAcpNpxCache, codexAcpAuthMethodId, isAgyCommand, isDshCommand, isPiCommand, acpAgentKeyEnv, acpAuthMethodFor, withAcpUserEnv } from './acp-launch';
+import { resolveAcpLaunch, buildAcpEnv, getAcpInstallHint, acpInitTimeoutMs, purgeAcpNpxCache, codexAcpAuthMethodId, isAgyCommand, acpAgentModelId, acpAgentKeyEnv, acpAuthMethodFor, withAcpUserEnv } from './acp-launch';
 import { AcpAgentSpawnError, acpErrorMessage, acpStartupFailureText, acpStreamError, watchAcpAgentExit } from './acp-startup-error';
 import { claudeCodeExecutableOverrides } from './acp-claude-executable';
 import { disposeAcpProvider } from './acp-dispose';
@@ -492,6 +492,7 @@ import {
     initializeCapabilitiesCache,
     isCapabilitiesCacheReady,
     calculateCost,
+    calculateCostOfTotals,
     findUserCapabilities,
     acpCatalogCapabilities,
     type ModelCapabilities,
@@ -612,6 +613,7 @@ import { goToolAnalysisOn, useGoToolAnalysis } from './go-tool-analysis';
 import { goTitleOn, scheduleTitleInGo, useGoTitle } from './go-title';
 import { generateSlugInGo, useGoSlug } from './go-slug';
 import { createSnapshotInGo, useGoSnapshot } from './go-snapshot';
+import { folderAnswers, silentFolderText } from './folder-answers';
 import { goBridgeFetch, useGoCallFrame } from './go-call-frame';
 import { NotifyingMap, logPluginGate, pluginsInTurn } from './go-turn-entry';
 import { compareGoHead, type GoPrepareHead, type GoPreparePiece } from './go-prepare';
@@ -771,6 +773,7 @@ import { MessageBridge, GO_OWNED_TELEGRAM_ID } from './channels/message-bridge';
 import { DiscordBridge, GO_OWNED_DISCORD_ID } from './channels/discord-bridge';
 import { getDiscordJs } from './channels/discord-bot';
 import { FeishuBridge } from './channels/feishu-bridge';
+import { transcribeVoiceFile } from './channels/voice-file';
 import { getLarkCliManager, type FeishuBrand } from './channels/lark-cli-manager';
 import { WeixinBridge } from './channels/weixin-bridge';
 import { RaftBridge } from './channels/raft-bridge';
@@ -3036,6 +3039,7 @@ import type {
     ToolInputAppendDelta,
     ToolOutputSetDelta,
 } from './streaming-delta-types';
+import { type OutputMark, OutputIdentity } from './output-identity';
 
 /**
  * Lightweight snapshot of a part — stores only LENGTHS and IDs for delta comparison.
@@ -3047,7 +3051,7 @@ interface PartSnapshot {
     textLen: number; // length of text — NOT the text itself
     state?: string;
     inputLens: Record<string, number>; // key → string length (NOT the string values)
-    outputId: number; // identity-based tracking — NOT the output object
+    output: OutputMark; // tells the output last sent; never keeps an output object alive
     toolCallId?: string;
     parentToolCallId?: string;
     asyncAgentLaunched?: boolean;
@@ -3087,35 +3091,15 @@ class StreamingDeltaTracker {
     private nextEpoch = 0;
     private syncInterval: number;
 
-    /** WeakMap-based output identity tracking — avoids retaining large output objects */
-    private outputIds = new WeakMap<object, number>();
-    private nextOutputId = 1;
+    /** Tells an unchanged output without retaining large output objects */
+    private outputs = new OutputIdentity();
 
     /** Reusable containers for fallback comparison — avoids allocation per iteration */
-    private _prevToolStates = new Map<string, { state?: string; outputId: number; index: number }>();
+    private _prevToolStates = new Map<string, { state?: string; output: OutputMark; index: number }>();
     private _handledToolCallIds = new Set<string>();
 
     constructor(syncInterval = 20) {
         this.syncInterval = syncInterval;
-    }
-
-    /**
-     * Get a stable numeric ID for an output object (for identity comparison).
-     * Uses WeakMap so the output can be GC'd when the stream moves on.
-     */
-    private getOutputId(output: unknown): number {
-        if (output == null) return 0;
-        if (typeof output !== 'object') {
-            // Primitive output — use a negative hash-like ID so it always triggers a delta.
-            // Primitives are rare for tool output; this conservative approach avoids missed changes.
-            return -this.nextOutputId++;
-        }
-        let id = this.outputIds.get(output as object);
-        if (id === undefined) {
-            id = this.nextOutputId++;
-            this.outputIds.set(output as object, id);
-        }
-        return id;
     }
 
     /**
@@ -3324,9 +3308,7 @@ class StreamingDeltaTracker {
                     } as PartUpdateDelta);
                 }
 
-                // Tool output/state: compare by identity (outputId) instead of reference
-                const currOutputId = this.getOutputId(c.output);
-                if (p.state !== c.state || p.outputId !== currOutputId) {
+                if (p.state !== c.state || !this.outputs.same(p.output, c.output)) {
                     state.lastSeq++;
                     deltas.push({
                         type: 'tool_output_set',
@@ -3394,7 +3376,7 @@ class StreamingDeltaTracker {
 
             for (let i = 0; i < prev.length; i++) {
                 if (prev[i].toolCallId) {
-                    prevToolStates.set(prev[i].toolCallId!, { state: prev[i].state, outputId: prev[i].outputId, index: i });
+                    prevToolStates.set(prev[i].toolCallId!, { state: prev[i].state, output: prev[i].output, index: i });
                 }
             }
             for (let i = 0; i < minLen; i++) {
@@ -3408,8 +3390,7 @@ class StreamingDeltaTracker {
                 if (!c.toolCallId || handledToolCallIds.has(c.toolCallId)) continue;
                 const prevTool = prevToolStates.get(c.toolCallId);
                 if (!prevTool) continue; // new tool, already handled by part_add
-                const currOutputId = this.getOutputId(c.output);
-                if (prevTool.state !== c.state || prevTool.outputId !== currOutputId) {
+                if (prevTool.state !== c.state || !this.outputs.same(prevTool.output, c.output)) {
                     state.lastSeq++;
                     deltas.push({
                         type: 'tool_output_set',
@@ -3466,7 +3447,7 @@ class StreamingDeltaTracker {
             textLen: (p.text ?? '').length,
             state: p.state,
             inputLens: this.captureInputLens(p.input),
-            outputId: this.getOutputId(p.output),
+            output: this.outputs.mark(p.output),
             toolCallId: p.toolCallId,
             parentToolCallId: p.parentToolCallId,
             asyncAgentLaunched: p.asyncAgentLaunched === true,
@@ -3492,7 +3473,7 @@ class StreamingDeltaTracker {
             snap.toolCallId = c.toolCallId;
             snap.parentToolCallId = c.parentToolCallId;
             snap.asyncAgentLaunched = c.asyncAgentLaunched === true;
-            snap.outputId = this.getOutputId(c.output);
+            if (!this.outputs.same(snap.output, c.output)) snap.output = this.outputs.mark(c.output);
             // Update input lengths — reuse object if possible
             this.updateInputLens(snap.inputLens, c.input);
         }
@@ -3506,7 +3487,7 @@ class StreamingDeltaTracker {
                     textLen: (c.text ?? '').length,
                     state: c.state,
                     inputLens: this.captureInputLens(c.input),
-                    outputId: this.getOutputId(c.output),
+                    output: this.outputs.mark(c.output),
                     toolCallId: c.toolCallId,
                     parentToolCallId: c.parentToolCallId,
                     asyncAgentLaunched: c.asyncAgentLaunched === true,
@@ -10034,7 +10015,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                         return rows.reduce(
                             (n, r) =>
                                 n +
-                                calculateCost(
+                                calculateCostOfTotals(
                                     { inputTokens: r.inputTokens, outputTokens: r.outputTokens, cachedInputTokens: r.cachedTokens, cacheWriteInputTokens: r.cacheWriteTokens },
                                     r.model ? this.resolveModelPricing(r.model) : undefined
                                 ).totalCost,
@@ -14587,23 +14568,9 @@ Write it in the same language as the user's message (or the agent's reply if the
                     }
                 }
 
-                // Normalize model ID - handle cases where display name was used instead of actual ID
-                // e.g., "Default (recommended)" -> "default", "Opus" -> "opus"
-                // agy-acp is exempt: its model option *values* are display names ("Gemini 3 Pro"),
-                // and that exact string is what session/set_config_option expects back.
                 const isAgyAcp = provider.acpCommand === 'agy-acp';
-                // The CLI's own `agy acp` too: its ids are what it listed, and the first word
-                // of one is another model or none (Discord: 思维怪怪). Same for `dsh` whose
-                // option values are opaque JSON tuples `["provider","model"]` (X: @CNSA0422),
-                // and `pi-acp`, whose provider ids are case-sensitive.
-                const keepsModelId =
-                    isAgyCommand(provider.acpCommand) || isDshCommand(provider.acpCommand) || isPiCommand(provider.acpCommand) || modelId.startsWith('[');
-                let normalizedModelId = modelId;
-                if (!keepsModelId && (modelId.includes('(') || /^[A-Z]/.test(modelId))) {
-                    // Extract the first word and lowercase it
-                    normalizedModelId = modelId.split(/[\s(]/)[0].toLowerCase();
-                    console.log(`[ACP] Normalized model ID: "${modelId}" -> "${normalizedModelId}"`);
-                }
+                const normalizedModelId = acpAgentModelId(provider.acpCommand, modelId);
+                if (normalizedModelId !== modelId) console.log(`[ACP] Normalized model ID: "${modelId}" -> "${normalizedModelId}"`);
 
                 const acpModel = acpProvider.languageModel();
                 const rawModel = acpModel as unknown as AcpLanguageModelLike;
@@ -14757,7 +14724,11 @@ Write it in the same language as the user's message (or the agent's reply if the
     /** Provider (SDK) types whose APIs accept raw PDF file parts. */
     private static readonly PDF_CAPABLE_PROVIDER_TYPES = new Set(['anthropic', 'google', 'openai', 'copilot']);
 
-    private async processFilePartsToText(modelMessages: ModelMessage[], opts?: { pdfCapable?: boolean }): Promise<ModelMessage[]> {
+    private async processFilePartsToText(
+        modelMessages: ModelMessage[],
+        /** noPaths: whoever wrote has no tools and is not the user (#512) — no file is kept for tools, no path of this computer goes into the prompt. */
+        opts?: { pdfCapable?: boolean; noPaths?: boolean }
+    ): Promise<ModelMessage[]> {
         const decodeDataUrl = (dataUrl: string): { data: Buffer; isBase64: boolean } | undefined => {
             try {
                 if (!dataUrl.startsWith('data:')) return undefined;
@@ -14882,7 +14853,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                 // does for local files — instead of an "omitted" placeholder.
                 // Byte-only clients (iOS, relay, chat bridges) had no path.
                 const saveForTools = async (mediaType: string, data: string | undefined): Promise<TextPart | undefined> => {
-                    if (!data) return undefined;
+                    if (!data || opts?.noPaths) return undefined;
                     try {
                         let bytes: Buffer | undefined;
                         if (data.startsWith('data:')) {
@@ -15087,7 +15058,7 @@ Write it in the same language as the user's message (or the agent's reply if the
                 newContent.push(trailingPlaceholder ?? part);
             }
 
-            processedMessages.push({ ...mm, content: await this.withAttachmentPathNotes(newContent) });
+            processedMessages.push({ ...mm, content: opts?.noPaths ? newContent : await this.withAttachmentPathNotes(newContent) });
         }
 
         return processedMessages;
@@ -21443,10 +21414,17 @@ Write it in the same language as the user's message (or the agent's reply if the
             }
         });
         // end go-bridge(weixin brain)
-        // #382: a text the plugin that carries the chat is to send.
+        // #382: a message the plugin that carries the chat is to send, or a
+        // voice message that came through one (whisper.cpp lives here).
         this.app.post('/__alma_go/pluginchannel-rt', async (req, res) => {
             if (!authorized(req)) return res.status(403).end();
-            res.json(await sendToPluginChannel(asRecord(req.body)));
+            const body = asRecord(req.body);
+            if (body.op !== 'transcribe') return res.json(await sendToPluginChannel(body));
+            try {
+                res.json({ text: await transcribeVoiceFile(String(body.path ?? ''), body.skipCloud === true) });
+            } catch (error) {
+                res.json({ error: error instanceof Error ? error.message : String(error) });
+            }
         });
         // go-bridge(threads, B22): the Go server serves GET /api/threads/:id,
         // branch, activate, message rollback and PUT /api/thread-briefs/config.
@@ -26607,29 +26585,31 @@ Output ONLY the folder name, nothing else.`,
 
             const result = await generateText({
                 model: aiModel,
-                instructions: `You are a query optimizer for semantic memory search. Transform the user's message into English search terms.
+                instructions: `You are a query optimizer for semantic memory search. Turn the user's message into the words the wanted memory would be written in.
 
 ## Key Rules
-1. ALWAYS output in English, regardless of input language
+1. Write in the language of the user's message. Memories are kept in the language they were said in, so never translate
 2. Think: what stored facts would answer this question?
-3. Memories are stored like: "User's name is John", "User works as engineer", "User likes Python"
-4. For broad queries about the user, list multiple specific attributes
+3. Memories are stored like: "User's name is John", "用户在用 Go 重写支付服务", "The team chose PostgreSQL over MongoDB on 2026-03-02"
+4. Keep names, project names, file names, code identifiers, versions, error messages, numbers and dates exactly as written
+5. Keep a time range as it was said: "最近一周" stays "最近一周", it is not "this week". Never add a time the message doesn't have
+6. Only a broad question about the user as a person lists several attributes. Any other message keeps its own subject, with nothing narrowed and nothing added
 
 ## Examples
 
-"我叫什么" → "User's name is"
+"我叫什么" → "用户的名字是"
 "What's my job?" → "User works as occupation job"
-"我喜欢吃什么" → "User likes food eat"
-"介绍一下我" → "User's name is, User works as, User likes, User lives in"
-"Help me with React" → "User React programming frontend"
-"我住在哪里" → "User lives in location city"
-"Remember my favorite color?" → "User's favorite color is"
-"你还记得我的爱好吗" → "User's hobbies are, User likes"
-"Tell me about myself" → "User's name is, User works as, User lives in, User likes"
+"介绍一下我" → "用户的名字是，用户的工作是，用户喜欢，用户住在"
 "What do you know about me?" → "User's name, User works, User lives, User likes, User prefers"
+"最近一周我在做什么研发项目" → "用户最近一周在做的研发项目，研发进展"
+"2026年3月2日至6日 支付服务进展" → "2026年3月2日至6日 支付服务进展"
+"Why did we drop MongoDB?" → "decision to drop MongoDB, reason, what replaced it"
+"上次那个 ERR_CONN_RESET 是怎么解决的" → "ERR_CONN_RESET 的原因和解决办法"
+"What's left on parser-v2 since last month?" → "parser-v2 remaining work since last month"
+"Help me with React" → "User React programming frontend"
 
 ## Output
-English only. Match the storage format. No quotes around output.`,
+One line, in the language of the user's message. Match the storage format. No quotes around output.`,
                 messages: [
                     {
                         role: 'user',
@@ -28852,6 +28832,24 @@ ${memoryList}`;
             }
         }
 
+        // Ends the turn before it starts, with the reason: the thread is already
+        // marked generating and would stay "thinking" for good.
+        const endWithoutFolder = (text: string) => {
+            if (this.activeGenerations.get(threadId) === abortController) this.activeGenerations.delete(threadId);
+            databaseService.updateThread(threadId, { isGenerating: false });
+            this.broadcastThreadSync('thread_generating', { id: threadId, isGenerating: false });
+            this.broadcastThreadSync('generation_error', { threadId, source: opts?.source, model, error: text });
+        };
+
+        // The chat's folder may be one macOS holds back until somebody answers its
+        // question on the Mac: every read there would wait for good, and with four
+        // of them so would every other chat's (postmortem 691, #585).
+        if (workspacePath && !workspaceHostId && !(await folderAnswers(workspacePath, 12_000))) {
+            console.error(`[Workspace] ${workspacePath} does not answer; ending the turn of thread ${threadId}`);
+            endWithoutFolder(silentFolderText(workspacePath));
+            throw new Error(silentFolderText(workspacePath));
+        }
+
         // If the thread still has no workspace, assign a temporary one. This must
         // happen regardless of message count: a tool-running turn without a real
         // workspace would otherwise fall back to the app's own directory (DEFAULT).
@@ -28890,6 +28888,11 @@ ${memoryList}`;
                         () => databaseService.createSessionWorkspace(hint, slugOverride),
                         () => databaseService.createTemporaryWorkspace()
                     );
+                    if (!(await folderAnswers(provisioned.path, 5000))) {
+                        const silent = provisioned;
+                        provisioned = databaseService.createTemporaryWorkspace();
+                        databaseService.deleteWorkspace(silent.id);
+                    }
                 }
                 console.log(`[Workspace] Provisioned session workspace: id=${provisioned.id}, path=${provisioned.path}`);
                 const updateResult = databaseService.updateThread(threadId, { workspaceId: provisioned.id });
@@ -28906,19 +28909,10 @@ ${memoryList}`;
                 console.log(`[Workspace] Session workspace ready for thread ${threadId}: ${workspacePath}`);
             } catch (error) {
                 // No folder could be made for the chat (Windows Defender's Controlled
-                // Folder Access refusing Documents, a full or read-only disk). The
-                // thread is already marked generating: end the turn with the reason
-                // instead of leaving it "thinking" for good (Discord: bang).
+                // Folder Access refusing Documents, a full or read-only disk): end the
+                // turn with the reason (Discord: bang).
                 console.error(`[Workspace] Could not create a workspace for thread ${threadId}:`, error);
-                if (this.activeGenerations.get(threadId) === abortController) this.activeGenerations.delete(threadId);
-                databaseService.updateThread(threadId, { isGenerating: false });
-                this.broadcastThreadSync('thread_generating', { id: threadId, isGenerating: false });
-                this.broadcastThreadSync('generation_error', {
-                    threadId,
-                    source: opts?.source,
-                    model,
-                    error: workspaceFailureText(error),
-                });
+                endWithoutFolder(workspaceFailureText(error));
                 throw error;
             }
         }
@@ -30326,6 +30320,8 @@ ${memoryList}`;
         // normalizeMessagesForConversion drops only role- or parts-less
         // messages and hollow assistants, so these are its user messages' ids.
         let normalizedUserIds = messagesWithMemory.filter(m => m.role === 'user' && m.parts).map(m => m.id);
+        // A chat of other people that a plugin carries: see processFilePartsToText.
+        const noPaths = opts?.source === 'plugin-channel' && !!(opts?.noTools || forceNoTools);
         const turnHistoryRequest = { messages: messagesWithMemory, tools: selectedTools, visionInput: turnVisionInput, galleryCacheDir: this.galleryCacheDir };
         // The history conversion and what follows it (the user's files, the
         // vision relay, the image strip), as one step.
@@ -30350,17 +30346,18 @@ ${memoryList}`;
             });
             // The user's files are saved and their paths recorded, whatever
             // this model can read (turnAttachments.ts).
-            if (turnUserMessages(messagesWithMemory.map(m => ({ id: m.id, message: m }))).some(r => filePartsOf(r.message).length)) {
+            if (!noPaths && turnUserMessages(messagesWithMemory.map(m => ({ id: m.id, message: m }))).some(r => filePartsOf(r.message).length)) {
                 await this.recordTurnAttachments(threadId).catch(e => console.warn('[attachments] record failed:', e));
             }
             modelMessages = await this.processFilePartsToText(modelMessages, {
                 pdfCapable: APIServer.PDF_CAPABLE_PROVIDER_TYPES.has(effectiveProviderType || ''),
+                noPaths,
             });
             // A long thread's oldest images go out as paths, half the threshold at
             // a time; Settings → Chat → Advanced sets the threshold (imageOffload.ts).
             modelMessages = await offloadOldImages(
                 modelMessages,
-                (bytes, mediaType, filename) => materializeAttachment(this.attachmentsDir, bytes, filename, mediaType),
+                async (bytes, mediaType, filename) => (noPaths ? undefined : materializeAttachment(this.attachmentsDir, bytes, filename, mediaType)),
                 imageOffloadAt(parsedSettings?.chat?.imageOffloadAt)
             );
 
@@ -30403,7 +30400,7 @@ ${memoryList}`;
         // G247: with no remote workspace (withRemoteCopy), Go's runner also
         // runs the steps after a history with gallery-cache file parts.
         const historyImages = () =>
-            GO_TURN_HISTORY_IMAGES
+            GO_TURN_HISTORY_IMAGES && !noPaths
                 ? {
                       imageOffloadAt: imageOffloadAt(parsedSettings?.chat?.imageOffloadAt),
                       attachmentsDir: this.attachmentsDir,
@@ -33200,9 +33197,14 @@ ${memoryList}`;
                     // Replayed thinking whose prefix changed would 400 the whole request.
                     // G4a: blocks a Go turn produced are bound in Go's ledger.
                     if (stepArgs.stepNumber === 0) await pullGoThinkingLedger(signaturesInModelMessages(stepResult.messages ?? stepArgs.messages));
+                    // The provider's own type decides whether thinking is bound to
+                    // the prefix: effectiveProviderType is only the SDK family
+                    // speaking the wire, and kimi-coding-plan's is "anthropic"
+                    // (goTurnSdkTypes), which made this guard always true for a
+                    // Kimi coding plan.
                     const bound = dropUnboundThinking(
                         stepResult.messages ?? stepArgs.messages,
-                        signature => bindsThinking(effectiveProviderType) && thinkingBindingLedger.isStale(signature, turnSystemHash)
+                        signature => bindsThinking(provider?.type) && thinkingBindingLedger.isStale(signature, turnSystemHash)
                     );
                     if (bound.dropped) {
                         stepResult.messages = bound.messages;
@@ -44924,7 +44926,7 @@ ${result.logs}
                 }
                 const pricing = this.resolveModelPricing(model);
                 if (!pricing) return 0;
-                return calculateCost(
+                return calculateCostOfTotals(
                     {
                         inputTokens: usage.inputTokens ?? 0,
                         outputTokens: usage.outputTokens ?? 0,
@@ -47170,7 +47172,7 @@ Return a JSON array of 4-5 suggestion strings.`;
                     cachedInputTokens: row.cachedTokens,
                     cacheWriteInputTokens: row.cacheWriteTokens,
                 };
-                const costResult = calculateCost(tokenUsage, pricing);
+                const costResult = calculateCostOfTotals(tokenUsage, pricing);
                 const cost = costResult.totalCost;
                 const pricingStatus = pricingCacheReady ? pricingStatusOf(pricing) : 'unknown';
 

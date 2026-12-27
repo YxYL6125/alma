@@ -181,6 +181,8 @@ struct BotRoomBannerView: View {
     @State private var showNewTask = false
     @State private var busy = false
     @State private var errorText: String?
+    /// A task's two lines and its margins, at the text size in use.
+    @ScaledMetric(relativeTo: .caption) private var goalTaskHeight: CGFloat = 42
 
     /// Every member thinking now: they think at once, and each one's chip
     /// carries the pulse.
@@ -372,7 +374,7 @@ struct BotRoomBannerView: View {
                         if goal.status == "planning" || goal.status == "awaiting_plan_ok" {
                             Button("Start") { setGoalStatus("executing") }
                                 .font(.caption.weight(.semibold))
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(.borderedProminent).foregroundStyle(Theme.Palette.primaryForeground)
                                 .controlSize(.mini)
                         } else if goal.status != "done" && goal.status != "cancelled" {
                             Button("Done") { setGoalStatus("done") }
@@ -404,55 +406,21 @@ struct BotRoomBannerView: View {
                 }
 
                 if !goal.tasks.isEmpty {
-                    VStack(alignment: .leading, spacing: 5) {
-                        ForEach(goal.tasks) { task in
-                            HStack(spacing: 8) {
-                                Image(systemName: taskIcon(task.status))
-                                    .font(.caption)
-                                    .foregroundStyle(statusColor(task.status))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(task.title)
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(Theme.Text.primary)
-                                        .lineLimit(1)
-                                    HStack(spacing: 6) {
-                                        if let owner = app.bots.bot(for: task.ownerBotId) {
-                                            Text("@\(owner.slug)")
-                                                .font(.caption2)
-                                                .foregroundStyle(botReadableTint(owner.color, dark: scheme == .dark))
-                                        }
-                                        Text(botTaskStatusLabel(task.status))
-                                            .font(.caption2)
-                                            .foregroundStyle(Theme.Text.tertiary)
-                                        if let summary = task.resultSummary {
-                                            Text("· \(summary)")
-                                                .font(.caption2)
-                                                .foregroundStyle(Theme.Text.secondary)
-                                                .lineLimit(1)
-                                        }
-                                    }
-                                }
-                                Spacer(minLength: 4)
-                                if let runThread = task.runThreadId {
-                                    Button("View") {
-                                        app.requestedPush = true
-                                        app.requestedThreadId = runThread
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Theme.accent)
-                                } else if task.status != "done" {
-                                    Button("✓") {
-                                        markTaskDone(task.id)
-                                    }
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(Theme.Text.secondary)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Theme.Surface.cell.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    let tall = CGFloat(goal.tasks.count) * (goalTaskHeight + 5) - 5
+                    let typing = KeyboardPresence.shared.softwareKeys
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 5) {
+                            ForEach(goal.tasks) { goalTaskRow($0) }
                         }
                     }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // As tall as its tasks, and at most two fifths of the page:
+                    // the buttons under a long list stay on the screen (#627).
+                    // While someone types, two tasks: the page is measured
+                    // without the keyboard, and the composer needs its place.
+                    .containerRelativeFrame(.vertical, alignment: .top) { page, _ in min(tall, page * (typing ? 0.11 : 0.4)) }
+                    .animation(Motion.enter, value: typing)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
 
                 HStack {
@@ -469,7 +437,7 @@ struct BotRoomBannerView: View {
                     Spacer()
                     Button("Set Goal") { showNewGoal = true }
                         .font(.caption.weight(.semibold))
-                        .buttonStyle(.borderedProminent)
+                        .buttonStyle(.borderedProminent).foregroundStyle(Theme.Palette.primaryForeground)
                         .controlSize(.mini)
                 }
             }
@@ -484,6 +452,56 @@ struct BotRoomBannerView: View {
         case "awaiting_plan_ok", "waiting_approval", "review": Theme.Status.waiting
         default: Theme.Text.secondary
         }
+    }
+
+    /// One task of the goal: how it stands, who has it, and what can be done.
+    private func goalTaskRow(_ task: BotGoalTask) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: taskIcon(task.status))
+                .font(.caption)
+                .foregroundStyle(statusColor(task.status))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(task.title)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Theme.Text.primary)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    if let owner = app.bots.bot(for: task.ownerBotId) {
+                        Text("@\(owner.slug)")
+                            .font(.caption2)
+                            .foregroundStyle(botReadableTint(owner.color, dark: scheme == .dark))
+                    }
+                    Text(botTaskStatusLabel(task.status))
+                        .font(.caption2)
+                        .foregroundStyle(Theme.Text.tertiary)
+                    if let summary = task.resultSummary {
+                        Text("· \(summary)")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.Text.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: 4)
+            if let runThread = task.runThreadId {
+                Button("View") {
+                    app.requestedPush = true
+                    app.requestedThreadId = runThread
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.accent)
+            } else if task.status != "done" {
+                Button("✓") {
+                    markTaskDone(task.id)
+                }
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.Text.secondary)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(height: goalTaskHeight)
+        .background(Theme.Surface.cell.opacity(0.7), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func taskIcon(_ status: String) -> String {
@@ -872,7 +890,7 @@ struct BotsDirectoryView: View {
                             }
                             HStack(spacing: 10) {
                                 Button("Approve") { decideProposal(prop.id, approve: true) }
-                                    .buttonStyle(.borderedProminent)
+                                    .buttonStyle(.borderedProminent).foregroundStyle(Theme.Palette.primaryForeground)
                                     .controlSize(.small)
                                     .disabled(busy)
                                 Button("Decline", role: .destructive) { decideProposal(prop.id, approve: false) }

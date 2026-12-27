@@ -3031,6 +3031,7 @@
             "deliverAlma": "結果留在任務所在的對話裡。",
             "chatId": "聊天 ID",
             "noChats": "還沒有聊天：先給機器人發一則訊息，或直接填聊天 ID。",
+            "noPluginChats": "還沒有允許任何聊天：先到 設定 → 頻道 允許一個。",
             "weixin": "微信",
             "saved": "已儲存",
             "new": "新增任務",
@@ -4207,6 +4208,7 @@
             },
             "channels": "頻道",
             "channelsHint": "這些工作階段裡的訊息接著 Alma 裡和它的主對話，換頻道也是同一段上下文。",
+            "pluginChatsHint": "外掛頻道的工作階段單獨成一段對話，不接它的主對話。",
             "unbind": "解除綁定",
             "noChannels": "還沒有工作階段——先在 Telegram、Discord、飛書或微信裡給機器人發則訊息。",
             "bindById": "按工作階段 ID 新增…",
@@ -7983,7 +7985,8 @@
             "last": "上一場戰役",
             "mvp": "MVP {{name}}",
             "retreat": "撤退",
-            "paused": "已暫停"
+            "paused": "已暫停",
+            "stopped": "已停止"
         },
         "role": {
             "cmd": "指揮官",
@@ -8139,6 +8142,9 @@
             "ignore": "不管"
         },
         "pause": "全隊暫停",
+        "pauseTip": "各自做完手上這一步，然後等待。",
+        "stop": "全隊停止",
+        "stopTip": "立刻結束所有人手上的工作，按「繼續」之前誰都不會再動。",
         "resume": "繼續",
         "ask": {
             "title": "請示",
@@ -8161,6 +8167,7 @@
             "reinforce": "增援 {{name}}",
             "withdraw": "已撤下",
             "paused": "全隊已暫停",
+            "stopped": "全隊已停止",
             "resumed": "全隊繼續推進",
             "failed": "結算：{{of}} 項目標裡 {{n}} 項失敗",
             "debrief": "結算"

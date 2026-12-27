@@ -7,13 +7,14 @@ package app
 // normalizeSubgraphIds, BEAUTIFUL_OPTIONS, renderStreamingMermaid), bundled
 // by bun as one IIFE that defines m2BmRender(code, streaming) → SVG. It
 // runs in goja, in a goroutine of its own: one layout takes ~100ms warm,
-// the engine ~300ms to load. m2_svg.go paints the SVG.
+// the engine ~300ms to load. On the web the fallback runs in a Web Worker
+// using the browser's own engine (m2_bm_js.go). m2_svg.go paints the SVG.
 //
 // Native merParse lays out every diagram family it supports in Go in well
-// under a millisecond and is returned immediately; the goja worker is only
-// a fallback for source native merParse cannot read, or an asynchronous
-// upgrade when m2BmHighFidelity is on (e2e parity shots). No frame ever
-// waits on the JS engine.
+// under a millisecond and is returned immediately; the fallback is only
+// used for source native merParse cannot read, or as an asynchronous
+// upgrade when m2BmHighFidelity is on (e2e parity shots). No frame waits
+// on the JS engine.
 //
 // Rebuild the bundle (on mac1, alma-server's node_modules linked in):
 //
@@ -21,14 +22,8 @@ package app
 //	  --banner="var __require=null;" --outfile=bm2.js && gzip -9 bm2.js
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/base64"
-	"io"
 	"sync"
 	"time"
-
-	"github.com/dop251/goja"
 )
 
 // m2BmHighFidelity upgrades natively laid out diagrams to beautiful-mermaid's
@@ -226,39 +221,16 @@ func m2BmFinish(e *m2BmEntry, doc *m2SvgDoc) {
 	}
 }
 
-// m2BmWorker renders the queued sources in one goja runtime. A stream's
-// superseded renders are skipped.
+// m2BmEngine runs the renderer: in goja (m2_bm_vm.go), in a page in a
+// thread of the browser's (m2_bm_js.go).
+type m2BmEngine interface {
+	// render returns the SVG of code. A broken engine is not used again.
+	render(code string, streaming bool) (svg string, err error, broken bool)
+}
+
+// m2BmWorker renders the queued sources in one engine.
 func m2BmWorker(jobs chan *m2BmEntry) {
-	var fn goja.Callable
-	var vm *goja.Runtime
-	load := func() {
-		zr, err := gzip.NewReader(bytes.NewReader(m2BmBundle()))
-		if err != nil {
-			return
-		}
-		src, err := io.ReadAll(zr)
-		if err != nil {
-			return
-		}
-		vm = goja.New()
-		_, _ = vm.RunString("var console={log(){},warn(){},error(){},info(){},debug(){}};var global=globalThis;")
-		_ = vm.Set("setTimeout", func(f goja.Callable, _ ...goja.Value) int { _, _ = f(nil); return 0 })
-		_ = vm.Set("clearTimeout", func(goja.Value) {})
-		_ = vm.Set("atob", func(s string) string { // entities' decode tables
-			b, _ := base64.StdEncoding.DecodeString(s)
-			r := make([]rune, len(b))
-			for i, c := range b {
-				r[i] = rune(c)
-			}
-			return string(r)
-		})
-		if _, err := vm.RunString(string(src)); err != nil {
-			m2BmErr = err
-			vm = nil
-			return
-		}
-		fn, _ = goja.AssertFunction(vm.Get("m2BmRender"))
-	}
+	var eng m2BmEngine
 	for e := range jobs {
 		// Latest-only streaming: if a newer snapshot of the same block is
 		// already queued, this stale one finishes without a layout.
@@ -272,26 +244,22 @@ func m2BmWorker(jobs chan *m2BmEntry) {
 			}
 		}
 		svg := ""
-		if fn == nil && vm == nil {
-			load()
+		if eng == nil {
+			var err error
+			if eng, err = m2BmLoad(); err != nil {
+				m2BmErr = err
+				eng = nil
+			}
 		}
-		if fn != nil {
-			func() {
-				defer func() {
-					if recover() != nil {
-						vm, fn = nil, nil // reload the runtime next time
-					}
-				}()
-				t := time.AfterFunc(5*time.Second, func() { vm.Interrupt("m2: mermaid layout timed out") })
-				v, err := fn(nil, vm.ToValue(e.code), vm.ToValue(e.streaming))
-				t.Stop()
-				vm.ClearInterrupt()
-				if err == nil {
-					svg = v.String()
-				} else {
-					m2BmErr = err
-				}
-			}()
+		if eng != nil {
+			s, err, broken := eng.render(e.code, e.streaming)
+			if err != nil {
+				m2BmErr = err
+			}
+			if broken {
+				eng = nil // another next time
+			}
+			svg = s
 		}
 		var doc *m2SvgDoc
 		if svg != "" {
@@ -325,7 +293,7 @@ func (a *App) m2BmWake() func() {
 }
 
 // m2MerParse is merParse with the beautiful-mermaid fallback: native
-// merParse immediately for the families it reads, the goja worker only
+// merParse immediately for the families it reads, the platform engine only
 // when native cannot read the source (or as an async upgrade when
 // m2BmHighFidelity is on). It never blocks the UI thread.
 func (a *App) m2MerParse(code string, col merColors, open bool) (*merDiagram, bool) {

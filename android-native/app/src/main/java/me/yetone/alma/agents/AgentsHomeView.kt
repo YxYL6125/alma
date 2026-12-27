@@ -836,7 +836,8 @@ fun AgentsHomeView(
             val p = snapshot.pane(pane) ?: continue
             if (p.tabID !in said) said[p.tabID] = pane to snippet
         }
-        val out = order.filter { (tab, _) -> AgentSearch.matches(terms, AgentSearch.fields(snapshot, tab, agents?.pr(tab)?.first)) }
+        val words = remember { AgentSearch.Words() }
+        val out = order.filter { (tab, _) -> words.matches(terms, tab.id, AgentSearch.fields(snapshot, tab, agents?.pr(tab)?.first)) }
             .map { (tab, r) -> Triple(tab, r, said[tab.id]?.second) }
             .toMutableList()
         // Then the chats found only by their words, in the list's order.
@@ -1663,10 +1664,11 @@ fun AgentsHomeView(
         }
 
         if (searching) {
-            item("search") {
-                Column {
-                    results.forEachIndexed { i, (tab, r, snippet) -> key(tab.id) { tabRow(tab, separator = i < results.lastIndex, route = r, snippet = snippet) } }
-                }
+            // A row of its own for each: one letter can match hundreds of
+            // chats, and in one item every one of them was made at once.
+            items(results.size, key = { "found-" + results[it].first.id }, contentType = { "found" }) { i ->
+                val (tab, r, snippet) = results[i]
+                tabRow(tab, separator = i < results.lastIndex, route = r, snippet = snippet)
             }
             return@AgentListPage
         }
@@ -3741,12 +3743,13 @@ object AgentAttention {
         activeLeadPanes: Set<String> = emptySet(),
     ): Pair<List<HerdrTab>, List<HerdrTab>> {
         val listed = urgent.map { home(it.tabID, under) }.toSet() + pinned + under.keys
+        val busyHomes = busyHomes(snapshot, under, activeLeadPanes)
         val working = mutableListOf<HerdrTab>()
         val settled = mutableListOf<HerdrTab>()
         for (ws in workspaces) {
             for (tab in snapshot.tabs(ws, sort)) {
                 if (tab.id in listed) continue
-                val busy = pin?.takeIf { it.first == tab.id }?.second ?: isWorking(tab, snapshot, under, activeLeadPanes)
+                val busy = pin?.takeIf { it.first == tab.id }?.second ?: (tab.id in busyHomes)
                 if (busy) working.add(tab) else settled.add(tab)
             }
         }
@@ -3772,11 +3775,20 @@ object AgentAttention {
         snapshot: HerdrSnapshot,
         under: Map<String, String> = emptyMap(),
         activeLeadPanes: Set<String> = emptySet(),
-    ): Boolean =
-        snapshot.panes.any { pane ->
-            pane.agent != null && !pane.sleeping && home(pane.tabID, under) == tab.id &&
-                (pane.agentStatus == AgentStatus.Working || (pane.agentStatus != AgentStatus.Blocked && pane.id in activeLeadPanes))
-        }
+    ): Boolean = snapshot.panes.any { atWork(it, activeLeadPanes) && home(it.tabID, under) == tab.id }
+
+    private fun atWork(pane: HerdrPane, activeLeadPanes: Set<String>): Boolean =
+        pane.agent != null && !pane.sleeping &&
+            (pane.agentStatus == AgentStatus.Working || (pane.agentStatus != AgentStatus.Blocked && pane.id in activeLeadPanes))
+
+    /** The tabs isWorking says yes to, from one pass over the panes: asking
+     *  it for every tab of a list walks all the panes each time, and with 485
+     *  terminals that took a tenth of the frame (postmortem 685). */
+    private fun busyHomes(snapshot: HerdrSnapshot, under: Map<String, String>, activeLeadPanes: Set<String>): Set<String> {
+        val homes = HashSet<String>()
+        for (pane in snapshot.panes) if (atWork(pane, activeLeadPanes)) homes.add(home(pane.tabID, under))
+        return homes
+    }
 
     /** The section the tab a route opens is in now; none for one waiting on you. */
     fun pinned(

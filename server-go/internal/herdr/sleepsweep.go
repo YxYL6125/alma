@@ -37,6 +37,9 @@ type SleepSweep struct {
 	Follow func(paneID string) *FollowState
 	// LastActive is when a pane's chat was last used (ok false: unknown).
 	LastActive func(p *jsonx.Object) (ms float64, ok bool)
+	// UsedWithin is whether a pane is known to have been used less than
+	// idle ms ago without LastActive's look at its files (nil: never).
+	UsedWithin func(p *jsonx.Object, idle float64) bool
 	// Viewed: someone has the chat open; Closing: its tab is closing;
 	// Restarting: its agent restarts; AtTerminal: the person is at its
 	// terminal, so a quit there is theirs.
@@ -264,6 +267,7 @@ func (w *SleepSweep) Sweep() int {
 			}
 			return w.LastActive(p)
 		},
+		UsedWithin: w.UsedWithin,
 		Keep: func(p *jsonx.Object) bool {
 			id, _ := p.Val("pane_id").(string)
 			return FollowKeepsAwake(w.follow(id), now) ||
@@ -391,6 +395,9 @@ func (w *SleepSweep) rest(snapshot any, now, idle float64) {
 		last, known := e.Val("slept_at").(float64)
 		if known && now-last < idle {
 			continue // last active only makes it later
+		}
+		if w.LastActive != nil && w.UsedWithin != nil && w.UsedWithin(p, idle) {
+			continue // so was it active less than that ago
 		}
 		if w.LastActive != nil {
 			if at, ok := w.LastActive(p); ok {

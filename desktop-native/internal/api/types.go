@@ -363,6 +363,14 @@ func (p Part) MarshalJSON() ([]byte, error) {
 
 // Merge shallow-merges JSON fields into the part (Object.assign).
 func (p *Part) Merge(updates map[string]json.RawMessage) error {
+	if done, err := p.mergeMembers(updates); done { // part_merge.go
+		return err
+	}
+	return p.mergeWhole(updates)
+}
+
+// mergeWhole is Merge through the part's whole JSON.
+func (p *Part) mergeWhole(updates map[string]json.RawMessage) error {
 	b, err := p.MarshalJSON()
 	if err != nil {
 		return err

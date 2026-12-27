@@ -12,6 +12,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -24,6 +26,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -274,6 +278,61 @@ internal fun BotSpeakingDot(tint: Color) {
 
 // MARK: - Collaborative Bot Room Banner & Goal Blackboard (in ChatView)
 
+/** One task of a room's goal: how it stands, who has it, and Done. */
+@Composable
+private fun GoalTaskRow(app: AppModel, task: BotGoalTask, busy: Boolean, onDone: () -> Unit) {
+    val owner = app.bots.bot(task.ownerBotId)
+    val icon = when (task.status) {
+        "done" -> "checkmark.circle.fill"
+        "failed" -> "xmark.circle.fill"
+        "blocked", "waiting_approval" -> "exclamationmark.circle.fill"
+        "running" -> "arrow.clockwise"
+        else -> "circle"
+    }
+    val iconColor = when (task.status) {
+        "done" -> Theme.Status.done
+        "failed", "blocked" -> Theme.Text.destructive
+        "waiting_approval", "review" -> Theme.Status.waiting
+        "running" -> Theme.accent
+        else -> Theme.Text.tertiary
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Sym(icon, 14.dp, iconColor)
+        Column(Modifier.weight(1f)) {
+            T(task.title, IosFont.caption.copy(fontWeight = FontWeight.Medium), Theme.Text.primary, maxLines = 2)
+            T(
+                "@${owner?.slug ?: task.ownerBotId} · ${botTaskStatusLabel(task.status)}${task.resultSummary?.let { " · $it" } ?: ""}",
+                IosFont.caption2,
+                Theme.Text.secondary,
+                maxLines = 1,
+            )
+        }
+        if (task.status != "done") {
+            PillButton("Done", tint = Sys.green, enabled = !busy, onClick = onDone)
+        }
+    }
+}
+
+/**
+ * How far a goal's tasks may grow before they scroll: two fifths of what the
+ * keyboard leaves of the window. Without a limit a goal of a hundred tasks ran
+ * off the foot of the screen, the buttons under it with it (#627).
+ */
+@Composable
+private fun Modifier.goalTasksRoom(): Modifier {
+    val window = LocalWindowInfo.current.containerSize
+    val ime = WindowInsets.ime
+    return layout { measurable, constraints ->
+        val room = ((window.height - ime.getBottom(this)) * 0.4f).toInt().coerceAtLeast(96.dp.roundToPx())
+        val list = measurable.measure(constraints.copy(minHeight = 0, maxHeight = minOf(room, constraints.maxHeight)))
+        layout(list.width, list.height) { list.place(0, 0) }
+    }
+}
+
 @Composable
 fun BotRoomBannerView(app: AppModel, room: BotRoom, modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
@@ -470,7 +529,7 @@ fun BotRoomBannerView(app: AppModel, room: BotRoom, modifier: Modifier = Modifie
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             T(goal.title, IosFont.subheadline.copy(fontWeight = FontWeight.SemiBold), Theme.Text.primary)
                             if (goal.objective.isNotEmpty()) {
-                                T(goal.objective, IosFont.caption, Theme.Text.secondary)
+                                T(goal.objective, IosFont.caption, Theme.Text.secondary, maxLines = 4)
                             }
                         }
                         PillButton("Edit", tint = Theme.Text.secondary, enabled = !busy) { showGoalEditor = true }
@@ -488,47 +547,13 @@ fun BotRoomBannerView(app: AppModel, room: BotRoom, modifier: Modifier = Modifie
                     if (goal.tasks.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                             T("Tasks (${goal.tasks.count { it.status == "done" }}/${goal.tasks.size})", IosFont.caption2.copy(fontWeight = FontWeight.SemiBold), Theme.Text.tertiary)
-                            goal.tasks.forEach { task ->
-                                val owner = app.bots.bot(task.ownerBotId)
-                                val icon = when (task.status) {
-                                    "done" -> "checkmark.circle.fill"
-                                    "failed" -> "xmark.circle.fill"
-                                    "blocked", "waiting_approval" -> "exclamationmark.circle.fill"
-                                    "running" -> "arrow.clockwise"
-                                    else -> "circle"
-                                }
-                                val iconColor = when (task.status) {
-                                    "done" -> Theme.Status.done
-                                    "failed", "blocked" -> Theme.Text.destructive
-                                    "waiting_approval", "review" -> Theme.Status.waiting
-                                    "running" -> Theme.accent
-                                    else -> Theme.Text.tertiary
-                                }
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Sym(icon, 14.dp, iconColor)
-                                    Column(Modifier.weight(1f)) {
-                                        T(task.title, IosFont.caption.copy(fontWeight = FontWeight.Medium), Theme.Text.primary, maxLines = 2)
-                                        T(
-                                            "@${owner?.slug ?: task.ownerBotId} · ${botTaskStatusLabel(task.status)}${task.resultSummary?.let { " · $it" } ?: ""}",
-                                            IosFont.caption2,
-                                            Theme.Text.secondary,
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    if (task.status != "done") {
-                                        PillButton("Done", tint = Sys.green, enabled = !busy) {
-                                            runAction {
-                                                app.api?.updateRoomGoalTask(
-                                                    room.threadId,
-                                                    task.id,
-                                                    JsonValue.of("status" to "done"),
-                                                )
-                                            }
-                                        }
+                            LazyColumn(
+                                Modifier.fillMaxWidth().goalTasksRoom(),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                items(goal.tasks) { task ->
+                                    GoalTaskRow(app, task, busy) {
+                                        runAction { app.api?.updateRoomGoalTask(room.threadId, task.id, JsonValue.of("status" to "done")) }
                                     }
                                 }
                             }

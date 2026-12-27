@@ -436,7 +436,7 @@ func (a *App) rcConnect(base string) {
 	client := api.NewClient(base)
 	client.Remote = true
 	sock := &api.Socket{URL: client.WSURL("/ws/threads")}
-	sock.OnEvent = func(ev api.Event) { a.update(func() { a.handleEvent(ev) }) }
+	sock.OnEvent = a.onSocketEvent
 	sock.OnConnect = func() {
 		a.update(func() {
 			a.connected = true

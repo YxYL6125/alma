@@ -75,4 +75,31 @@ describe('wrapFetchWithRefusedParams (X: @rawfruitsugar, LiteLLM)', () => {
         expect(await res.text()).toBe(text);
         expect(sent).toHaveLength(1);
     });
+
+    it('takes the off switch out for a model that cannot stop thinking, and only that', async () => {
+        for (const [url, off, on, text] of [
+            [URL_, { thinking: { type: 'disabled' } }, { reasoning_effort: 'high' }, 'This model only supports thinking mode.'],
+            [URL_, { enable_thinking: false }, { enable_thinking: true }, 'parameter.enable_thinking must be set to true'],
+            [`${URL_}/r`, { reasoning: { effort: 'none' } }, { reasoning: { effort: 'high' } }, `Unsupported value: 'none' is not supported`],
+        ] as const) {
+            resetRefusedParams();
+            const { f, sent } = upstream(b => (b.includes(JSON.stringify(off).slice(1, -1)) ? [400, text] : null));
+            const wrapped = wrapFetchWithRefusedParams('deepseek-v9', f);
+            const send = (body: object) => wrapped(url, { method: 'POST', body: JSON.stringify({ model: 'm', ...body }) });
+            expect((await send(off)).status).toBe(200);
+            expect(JSON.parse(sent[1])).toEqual({ model: 'm' });
+            await send(off);
+            expect(sent).toHaveLength(3);
+            // An effort picked later still goes out.
+            await send(on);
+            expect(JSON.parse(sent[3])).toEqual({ model: 'm', ...on });
+        }
+    });
+
+    it('keeps the off switch when the error is about something else', async () => {
+        const { f, sent } = upstream(() => [400, 'context length exceeded']);
+        const res = await wrapFetchWithRefusedParams('deepseek-v4', f)(URL_, { method: 'POST', body: '{"thinking":{"type":"disabled"}}' });
+        expect(res.status).toBe(400);
+        expect(sent).toHaveLength(1);
+    });
 });

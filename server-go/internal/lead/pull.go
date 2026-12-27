@@ -709,7 +709,7 @@ func (s *Service) fixPulls(ctx context.Context) {
 					continue // the same thread under another lead
 				}
 				owned[r.URL] = true
-				if took || !l.Active || c.Archived || w == nil || w.at < stop || now < w.holdTo || now-l.Updated > settledLeadWindowMs {
+				if took || !l.Active || l.Held || c.Archived || w == nil || w.at < stop || now < w.holdTo || now-l.Updated > settledLeadWindowMs {
 					continue
 				}
 				p := w.pulls[r.URL]

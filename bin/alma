@@ -1084,10 +1084,51 @@ function truncate(str, len = 60) {
  */
 const CRON_DELIVERY_PLATFORMS = ['telegram', 'discord', 'weixin', 'feishu', 'lark', 'dingtalk'];
 
+/** A plugin's channel as a delivery platform: plugin:<plugin>:<channel> (#512). */
+const PLUGIN_CHANNEL = /^plugin:[^/\s]+$/;
+
+function checkDeliveryPlatform(platform) {
+    if (CRON_DELIVERY_PLATFORMS.includes(platform) || PLUGIN_CHANNEL.test(platform || '')) return;
+    console.error("❌ --delivery-platform must be telegram, discord, weixin, feishu, lark, dingtalk or a plugin's channel (see `alma send chats`)");
+    process.exit(1);
+}
+
+/**
+ * --deliver-to takes the one address of a plugin's chat, as ALMA_CHAT_ID
+ * carries it: plugin:<plugin>:<channel>/<chat>. The job keeps the channel and
+ * the chat apart, as it does for every platform.
+ */
+function splitPluginTarget(payload) {
+    const m = /^(plugin:[^/]+)\/(.+)$/s.exec(payload.deliverTo || '');
+    if (!m) return;
+    payload.deliveryPlatform = m[1];
+    payload.deliverTo = m[2];
+}
+
+/** The running channels of plugins with their allowed chats, or null when Alma cannot say. */
+async function pluginChannels() {
+    try {
+        const resp = await fetch(`${BASE_URL}/api/plugin-channels`);
+        const list = resp.ok ? await resp.json() : null;
+        return Array.isArray(list?.channels) ? list.channels : null;
+    } catch {
+        return null;
+    }
+}
+
 async function validateDeliverTo(value, platform = 'telegram') {
-    if (!CRON_DELIVERY_PLATFORMS.includes(platform)) {
-        console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
-        process.exit(1);
+    checkDeliveryPlatform(platform);
+    if (PLUGIN_CHANNEL.test(platform)) {
+        const channels = await pluginChannels();
+        if (!channels) return; // api() below will report that properly
+        const channel = channels.find(c => c.key === platform);
+        if (!channel) {
+            console.error(`⚠️  ${platform} is not running now — delivery fails until its plugin is enabled.`);
+        } else if (!channel.chats?.some(c => c.chat === value)) {
+            console.error(`❌ ${value} is not an allowed chat of ${channel.name}. Allow it in Settings → Channels; \`alma send chats\` lists the allowed ones.`);
+            process.exit(1);
+        }
+        return;
     }
     try {
         const resp = await fetch(`${BASE_URL}/api/threads/${encodeURIComponent(value)}`);
@@ -1900,6 +1941,7 @@ Usage:
   alma send <photo|file|audio|video|voice> [--chat <id> | --thread <id>] <path> [caption]   Send a file to a chat or thread
   alma send widget "/absolute/path/widget.html" [title]   In a herdr pane: a live page drawn in the user's Alma chat
   alma send text [--platform weixin|telegram|discord|feishu|lark|dingtalk] [--chat <id>] "<text>"   Send text as is to a channel chat (--file <path|-> for a file or stdin)
+  alma send chats [--json]   The chats of plugins' channels, by the address --chat and cron's --deliver-to take
   alma chat <list|history|search>      Telegram chats Alma is in
   alma group <list|history|search|send|send-photo> ...   Telegram group chats
   alma discord <servers|list|history|send|send-photo|send-file|dm|sticker|delete> ...   Discord channels
@@ -7726,7 +7768,8 @@ The commander, during an operation (this conversation's; --op ID for another):
   answered <id> "<their answer>"     the user answered it in the conversation: close the question
   lesson <callsign> "<what to do differently>"     a rework; the lesson goes with the unit
   watch                              the operation as it stands (shows each member's resolved @base)
-  pause | resume                     hold the squad, or let it go on
+  pause | resume                     hold the squad after the step it is in, or let it go on
+  stop                               stop everybody at once; nobody works until resume
   ops [--squad S]                    operations, newest first
   recruit [--role cmd|eng|rev|sco] [--agent alma|claude|codex|pi|omp|agy|opencode|acp:ID] [--model M] [--base local|ID|LABEL] [--callsign C] [--squad S] [--area DIR]
   unit <callsign> [--agent alma|claude|codex|pi|omp|agy|opencode|acp:ID] [--model M] [--role R] [--base local|none|ID|LABEL] [--note "<text>"]…
@@ -8061,7 +8104,7 @@ Without --squad: the squad of the project this folder is in.`;
         };
         const watchOut = v => {
             const op = v.op;
-            const lines = [`${v.squad.name} · ${op.id} · ${op.phase ?? 'battle'}${op.paused ? ' · PAUSED' : ''}${op.rounds?.length ? ` · round ${op.round}/${op.rounds.length}` : ''} · $${(op.cost ?? 0).toFixed(2)}`];
+            const lines = [`${v.squad.name} · ${op.id} · ${op.phase ?? 'battle'}${op.paused ? (op.pausedWhy === 'stop' ? ' · STOPPED' : ' · PAUSED') : ''}${op.rounds?.length ? ` · round ${op.round}/${op.rounds.length}` : ''} · $${(op.cost ?? 0).toFixed(2)}`];
             for (const m of op.members ?? []) {
                 const baseTag = m.agent === 'alma' ? '' : ` @${m.base || 'local'}`;
                 lines.push(`  ${cap(m.callsign).padEnd(10)} ${m.state.replace('_', ' ').padEnd(9)} ${m.n ? `#${m.n} ` : ''}${m.area ?? ''}${baseTag} · ${Math.round((v.progress[m.callsign] ?? 0) * 100)}% · $${m.cost.toFixed(2)}`);
@@ -8263,8 +8306,13 @@ Without --squad: the squad of the project this folder is in.`;
             return;
         }
         if (sub === 'pause' || sub === 'resume') {
-            const v = await call('POST', '/api/legion/pause', { ...opRef(), paused: sub === 'pause' });
-            console.log(json ? JSON.stringify(v, null, 2) : sub === 'pause' ? 'Paused.' : 'Resumed.');
+            const v = await call('POST', '/api/legion/pause', { ...opRef(), self, paused: sub === 'pause' });
+            console.log(json ? JSON.stringify(v, null, 2) : sub === 'pause' ? 'Paused.' : v.say || 'Resumed.');
+            return;
+        }
+        if (sub === 'stop') {
+            const v = await call('POST', '/api/legion/stop', { ...opRef(), self });
+            console.log(json ? JSON.stringify(v, null, 2) : 'Stopped: nobody works until `alma legion resume`.');
             return;
         }
         if (sub === 'export') {
@@ -8467,7 +8515,7 @@ Without --squad: the squad of the project this folder is in.`;
                 process.exit(1);
             }
             const placed = await leadAutoComputer(computer, workspace, cwd, 'alma lead spawn');
-            const c = await call('POST', '/api/lead/spawn', { lead: needLead(), agent, computer: placed.computer, cwd: placed.cwd ? _path.resolve(placed.cwd) : undefined, workspace: placed.workspace, ...(newWorkspace ? { newWorkspace: true } : {}), projectId, model, effort, ...(isolated ? { isolated: true } : {}), title, brief });
+            const c = await call('POST', '/api/lead/spawn', { lead: needLead(), self, agent, computer: placed.computer, cwd: placed.cwd ? _path.resolve(placed.cwd) : undefined, workspace: placed.workspace, ...(newWorkspace ? { newWorkspace: true } : {}), projectId, model, effort, ...(isolated ? { isolated: true } : {}), title, brief });
             console.log(`Started #${c.n} ${c.title} — ${label(c)}${c.isolated ? ' [isolated]' : ''} (${c.ref})`);
             return;
         }
@@ -8479,7 +8527,7 @@ Without --squad: the squad of the project this folder is in.`;
                 console.error('Usage: alma lead send <thread> [--effort off|low|medium|high|xhigh|max|ultra|persistent] ("<text>" | --file <path|->)');
                 process.exit(1);
             }
-            const o = await call('POST', '/api/lead/send', { lead, child, text, ...(effort ? { effort } : {}) });
+            const o = await call('POST', '/api/lead/send', { lead, self, child, text, ...(effort ? { effort } : {}) });
             if (o.warning) console.error(`⚠️ ${o.warning}`);
             console.log(o.steered ? `Sent to ${child} (it was mid-turn: it reads this now).` : `Sent to ${child}.`);
             return;
@@ -11073,6 +11121,7 @@ Without --squad: the squad of the project this folder is in.`;
                 console.error('  --delivery-platform telegram|discord|weixin|feishu|lark|dingtalk   external delivery channel (default: telegram)');
                 console.error('  --deliver-to CHAT_ID   send to an explicitly authorized external target; Telegram chat/group id or Discord channel id,');
                 console.error('                         WeChat user id, i.e. ALMA_CHAT_ID when a channel message triggered this turn. NOT an Alma thread id.');
+                console.error("                         A chat of a plugin's channel by its address, plugin:…/… (`alma send chats` lists them).");
                 console.error('  --via-agent            (isolated) give the result to your personal agent, which decides with your');
                 console.error('                         notes and memory whether and how to tell you, in the main conversation');
                 console.error('  --model MODEL          model override for this job (providerId:modelId)');
@@ -11113,10 +11162,7 @@ Without --squad: the squad of the project this folder is in.`;
                 }
                 else if (args[i] === '--delivery-platform') {
                     const platform = args[++i];
-                    if (!CRON_DELIVERY_PLATFORMS.includes(platform)) {
-                        console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
-                        process.exit(1);
-                    }
+                    checkDeliveryPlatform(platform);
                     body.payload.deliveryPlatform = platform;
                 } else if (args[i] === '--model' && args[i + 1]) body.payload.model = args[++i];
                 else if (args[i] === '--reasoning-effort' || args[i] === '--effort') {
@@ -11138,10 +11184,7 @@ Without --squad: the squad of the project this folder is in.`;
                     if (seconds !== null) body.payload.timeoutSeconds = seconds;
                 }
             }
-            if (body.payload.deliveryPlatform && !CRON_DELIVERY_PLATFORMS.includes(body.payload.deliveryPlatform)) {
-                console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
-                process.exit(1);
-            }
+            splitPluginTarget(body.payload);
             if (body.payload.viaAgent && body.payload.deliverTo) {
                 console.error('❌ --via-agent and --deliver-to: the personal agent tells you in the main conversation; use one of them');
                 process.exit(1);
@@ -11196,10 +11239,7 @@ Without --squad: the squad of the project this folder is in.`;
                     patch.payload.viaAgent = v ?? true;
                 } else if (args[i] === '--delivery-platform') {
                     const platform = args[++i];
-                    if (!CRON_DELIVERY_PLATFORMS.includes(platform)) {
-                        console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
-                        process.exit(1);
-                    }
+                    checkDeliveryPlatform(platform);
                     patch.payload.deliveryPlatform = platform;
                 } else if (args[i] === '--mode' && args[i + 1]) patch.executionMode = args[++i];
                 else if (args[i] === '--model' && args[i + 1]) patch.payload.model = args[++i];
@@ -11215,10 +11255,7 @@ Without --squad: the squad of the project this folder is in.`;
                 else if (args[i] === '--mcp' && args[i + 1] !== undefined) patch.payload.mcpServerIds = parseCronMcp(args[++i]);
                 else if (args[i] === '--timeout' && args[i + 1] !== undefined) patch.payload.timeoutSeconds = parseCronTimeout(args[++i]);
             }
-            if (patch.payload.deliveryPlatform && !CRON_DELIVERY_PLATFORMS.includes(patch.payload.deliveryPlatform)) {
-                console.error('❌ --delivery-platform must be telegram, discord, weixin, feishu, lark or dingtalk');
-                process.exit(1);
-            }
+            splitPluginTarget(patch.payload);
             if (patch.payload.viaAgent && patch.payload.deliverTo) {
                 console.error('❌ --via-agent and --deliver-to: the personal agent tells you in the main conversation; use one of them');
                 process.exit(1);
@@ -12821,6 +12858,30 @@ Without --squad: the squad of the project this folder is in.`;
 
     // ── Message management ──────────────────────────────────────────────
     // ── Send files/photos/audio/video to current chat ──────────────
+    if (cmd === 'send' && (args[1] || '').toLowerCase() === 'chats') {
+        // The chats of plugin channels, by the address --chat and
+        // --deliver-to take (#512).
+        const channels = await pluginChannels();
+        if (!channels) {
+            console.error('❌ Cannot list the chats: is Alma running, and up to date?');
+            process.exit(1);
+        }
+        if (args.includes('--json')) {
+            console.log(JSON.stringify(channels.map(c => ({ channel: c.key, name: c.name, accepts: c.accepts || [], chats: c.chats || [] })), null, 2));
+            return;
+        }
+        if (!channels.length) {
+            console.log('No plugin with a chat channel is running.');
+            return;
+        }
+        for (const c of channels) {
+            console.log(`${c.name} (${['text', ...(c.accepts || [])].join(', ')})`);
+            if (!c.chats?.length) console.log('  no chat is allowed yet: Settings → Channels');
+            for (const chat of c.chats || []) console.log(`  ${chat.address}${chat.name ? `  ${chat.name}` : ''}${chat.kind === 'group' ? '  (group)' : ''}`);
+        }
+        return;
+    }
+
     if (cmd === 'send' && (args[1] || '').toLowerCase() === 'text') {
         // The text as is to a channel chat: no model, no file, newlines kept
         // (Discord: smithereens — a WeChat notice had to go through a cron
@@ -12830,6 +12891,7 @@ Without --squad: the squad of the project this folder is in.`;
             console.error('       alma send text [--platform p] [--chat <chatId>] --file <path|->   (the text from a file, or stdin)');
             console.error('--chat defaults to ALMA_CHAT_ID (set when a channel message started this turn). For WeChat it is the user id (…@im.wechat).');
             console.error('--platform defaults to the platform the chat id is linked to; a …@im.wechat id is WeChat.');
+            console.error("A chat of a plugin's channel is one address, plugin:…/…, without --platform; `alma send chats` lists them.");
             process.exit(1);
         };
         let chatId = process.env.ALMA_CHAT_ID || '';
@@ -12870,8 +12932,8 @@ Without --squad: the squad of the project this folder is in.`;
             process.exit(1);
         }
         const p = platform.trim().toLowerCase();
-        if (p && !['weixin', 'wechat', 'telegram', 'discord', 'feishu', 'lark', 'dingtalk'].includes(p)) {
-            console.error(`❌ Unknown platform: ${platform}. Use weixin, telegram, discord, feishu, lark or dingtalk.`);
+        if (p && !['weixin', 'wechat', 'telegram', 'discord', 'feishu', 'lark', 'dingtalk'].includes(p) && !PLUGIN_CHANNEL.test(platform.trim())) {
+            console.error(`❌ Unknown platform: ${platform}. Use weixin, telegram, discord, feishu, lark or dingtalk; a plugin's chat goes in --chat alone (\`alma send chats\`).`);
             process.exit(1);
         }
         let resp;
@@ -12879,7 +12941,7 @@ Without --squad: the squad of the project this folder is in.`;
             resp = await fetch(`${BASE_URL}/api/chat/${encodeURIComponent(chatId)}/send-text`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(p ? { text, platform: p } : { text }),
+                body: JSON.stringify(p ? { text, platform: PLUGIN_CHANNEL.test(platform.trim()) ? platform.trim() : p } : { text }),
             });
         } catch (err) {
             console.error(describeConnectError(err));
@@ -12938,6 +13000,7 @@ Without --squad: the squad of the project this folder is in.`;
             console.error('       alma send widget "/absolute/path/widget.html" [title]   (a live page in the herdr chat)');
             console.error('       alma send text [--platform weixin|telegram|discord|feishu|lark|dingtalk] [--chat <chatId>] "<text>"   (the text as is)');
             console.error('       alma send voice [--thread <threadId>] --text "words to say"   (read out with your voice, GUI threads)');
+            console.error("       alma send chats [--json]   (the chats of plugins' channels, by the address --chat takes)");
             console.error('Goes to the chat the message came from: the Alma conversation, or the channel (ALMA_THREAD_ID / ALMA_CHAT_ID, set by Alma during tool execution).');
             process.exit(1);
         }
@@ -13089,10 +13152,10 @@ Without --squad: the squad of the project this folder is in.`;
         };
         try {
             const targetId = targetMode === 'chat' ? chatId : threadId;
-            const targetEndpoint = targetMode === 'chat' ? `/api/chat/${chatId}/${endpoint}` : `/api/threads/${threadId}/${threadVideo ? 'send-photo' : endpoint}`;
+            const targetEndpoint = targetMode === 'chat' ? `/api/chat/${encodeURIComponent(chatId)}/${endpoint}` : `/api/threads/${threadId}/${threadVideo ? 'send-photo' : endpoint}`;
             const body = voiceText
                 ? { text: voiceText }
-                : { filePath: (endpoint === 'send-voice' || endpoint === 'send-document' || threadVideo) && targetMode === 'thread' ? _path.resolve(actualFilePath) : actualFilePath, caption: actualCaption };
+                : { filePath: ((endpoint === 'send-voice' || endpoint === 'send-document' || threadVideo) && targetMode === 'thread') || (targetMode === 'chat' && chatId.startsWith('plugin:')) ? _path.resolve(actualFilePath) : actualFilePath, caption: actualCaption };
             // For GUI threads: if this command runs inside a live assistant turn,
             // hand the server the in-flight message + tool call so the photo is
             // spliced inline into THAT message (right after this bash call) rather

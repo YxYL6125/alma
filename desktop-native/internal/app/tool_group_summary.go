@@ -297,8 +297,9 @@ func (a *App) tgsAlmaFor(m *api.Message, g *msgGroup, settled bool) string {
 	if a == nil || m == nil || g == nil {
 		return ""
 	}
-	var idBuf [16]string
-	ids := idBuf[:0]
+	// The key is a hash of every call's id: made again only when an id
+	// changed, as this is asked for each run in sight on every frame.
+	n, same := 0, true
 	for _, ph := range g.phases {
 		for _, idx := range ph.items {
 			if idx < 0 || idx >= len(m.Message.Parts) {
@@ -306,14 +307,21 @@ func (a *App) tgsAlmaFor(m *api.Message, g *msgGroup, settled bool) string {
 			}
 			pt := &m.Message.Parts[idx]
 			if pt.IsTool() && pt.ToolCallID != "" {
-				ids = append(ids, pt.ToolCallID)
+				if same = same && n < len(g.tgsIDs) && g.tgsIDs[n] == pt.ToolCallID; !same {
+					g.tgsIDs = append(g.tgsIDs[:n], pt.ToolCallID)
+				}
+				n++
 			}
 		}
 	}
-	if len(ids) == 0 {
+	if n == 0 {
 		return ""
 	}
-	key := tgsSegmentKey("alma", ids)
+	ids := g.tgsIDs[:n]
+	if !same || len(g.tgsIDs) != n || g.tgsKey == "" {
+		g.tgsIDs, g.tgsKey = ids, tgsSegmentKey("alma", ids)
+	}
+	key := g.tgsKey
 	if key == "" {
 		return ""
 	}

@@ -83,6 +83,10 @@ type Controls struct {
 	// StopSubagents cancels the subagent runs Go drives that the thread
 	// started (turns.StopThreadSubagents); nil = none.
 	StopSubagents func(threadID string) []string
+	// UserStopped hears of the user's Stop in a thread; not of a stop that
+	// makes way for a new turn (goesOn), nor of a scheduled task's. It must
+	// not block. nil = nobody listens.
+	UserStopped func(threadID string)
 }
 
 const controlTimeout = 15 * time.Second

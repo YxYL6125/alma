@@ -1094,6 +1094,7 @@ type mathGlyphKey struct {
 	font  string
 	em    float32
 	class string
+	gen   uint64 // shaped glyphs and measurements belong to this font generation
 }
 
 // Shaped math glyphs are shared across formulas: ui.Shape caches nothing
@@ -1105,7 +1106,7 @@ var mathGlyphCache = struct {
 
 // glyphBox is character r of KaTeX font font at style st.
 func (l *mLayout) glyphBox(r rune, font string, em float32, class string) *mBox {
-	k := mathGlyphKey{r: r, font: font, em: em, class: class}
+	k := mathGlyphKey{r: r, font: font, em: em, class: class, gen: ui.TextGeneration()}
 	mathGlyphCache.mu.Lock()
 	if tmpl, ok := mathGlyphCache.c.get(k); ok {
 		mathGlyphCache.mu.Unlock()
@@ -2085,6 +2086,7 @@ func (l *mLayout) array(n *mNode, st int) *mBox {
 type mathRender struct {
 	box *mBox
 	ok  bool
+	gen uint64 // the fonts it was measured with (ui.TextGeneration)
 }
 
 const mathCacheMax = 1024
@@ -2103,15 +2105,16 @@ type mathKey struct {
 // mathLayout lays out tex at text size size (display style when
 // display), keeping it in a bounded O(1) LRU cache.
 func mathLayout(tex string, size float32, display bool) (*mBox, bool) {
+	mathRegisterFonts()
 	k := mathKey{tex, size, display}
+	gen := ui.TextGeneration()
 	mathCacheMu.Lock()
-	if r, ok := mathCache.get(k); ok {
+	if r, ok := mathCache.get(k); ok && r.gen == gen {
 		mathCacheMu.Unlock()
 		return r.box, r.ok
 	}
 	mathCacheMu.Unlock()
-	mathRegisterFonts()
-	var r mathRender
+	r := mathRender{gen: gen}
 	if n, ok := mathParse(strings.TrimSpace(tex)); ok {
 		l := &mLayout{base: size * mKaTeXScale}
 		st := 1

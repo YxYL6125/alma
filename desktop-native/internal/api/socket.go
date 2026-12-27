@@ -16,10 +16,19 @@ type Event struct {
 	Timestamp string          `json:"timestamp,omitempty"`
 	// ThemeName is a /ws/settings theme_preview's top-level themeName.
 	ThemeName json.RawMessage `json:"themeName,omitempty"`
+
+	delta   *DeltaEvent // Read's
+	message *Message
 }
 
 // ThreadID returns data.threadId ?? data.id.
 func (e Event) ThreadID() string {
+	if e.delta != nil {
+		return e.delta.ThreadID
+	}
+	if e.message != nil && e.message.ThreadID != "" {
+		return e.message.ThreadID
+	}
 	var d struct {
 		ThreadID string `json:"threadId"`
 		ID       string `json:"id"`

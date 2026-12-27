@@ -192,6 +192,7 @@ type LegionOp struct {
 	Asks      []LegionAsk      `json:"asks,omitempty"`
 	Feed      []LegionFeedItem `json:"feed,omitempty"`
 	Paused    bool             `json:"paused,omitempty"`
+	PausedWhy string           `json:"pausedWhy,omitempty"` // "stop": the user stopped everybody
 	Estimate  *LegionEstimate  `json:"estimate,omitempty"`
 	Cost      float64          `json:"cost,omitempty"`
 	Scouting  *LegionScouting  `json:"scouting,omitempty"`
@@ -561,8 +562,12 @@ func (c *Client) LegionBases(ctx context.Context) (*LegionBases, error) {
 	return &out, nil
 }
 
+// Stopped: the user stopped the operation; nobody in it works until it is
+// resumed.
+func (o *LegionOp) Stopped() bool { return o.Paused && o.PausedWhy == "stop" }
+
 // LegionOpAction posts a user action on an operation (confirm, resolve,
-// answer, order, swap, reinforce, withdraw, pause, retry) and answers the
+// answer, order, swap, reinforce, withdraw, pause, stop, retry) and answers the
 // operation as it is after it.
 func (c *Client) LegionOpAction(ctx context.Context, action, op string, body map[string]any) (*LegionOpView, error) {
 	b := map[string]any{"op": op}

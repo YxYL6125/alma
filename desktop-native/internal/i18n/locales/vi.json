@@ -3056,6 +3056,7 @@
             "deliverAlma": "Kết quả được giữ trong cuộc trò chuyện của tác vụ.",
             "chatId": "Chat ID",
             "noChats": "Chưa có cuộc trò chuyện: nhắn cho bot một lần, hoặc nhập chat ID.",
+            "noPluginChats": "Chưa có cuộc trò chuyện nào được phép: hãy cho phép trong Cài đặt → Kênh.",
             "weixin": "WeChat",
             "saved": "Đã lưu",
             "new": "Tác vụ mới",
@@ -4237,6 +4238,7 @@
             },
             "channels": "Kênh",
             "channelsHint": "Các cuộc trò chuyện ở đây tiếp nối cuộc trò chuyện của bot này trong Alma — một ngữ cảnh ở mọi nơi.",
+            "pluginChatsHint": "Các cuộc trò chuyện của plugin giữ một cuộc trò chuyện riêng với bot.",
             "unbind": "Bỏ liên kết",
             "noChannels": "Chưa có cuộc trò chuyện nào — hãy nhắn cho bot Telegram, Discord, Feishu hoặc WeChat trước.",
             "bindById": "Thêm theo ID cuộc trò chuyện…",
@@ -8040,7 +8042,8 @@
             "last": "Chiến dịch gần nhất",
             "mvp": "MVP {{name}}",
             "retreat": "Rút lui",
-            "paused": "Đã tạm dừng"
+            "paused": "Đã tạm dừng",
+            "stopped": "Đã dừng"
         },
         "role": {
             "cmd": "Chỉ huy",
@@ -8196,6 +8199,9 @@
             "ignore": "Bỏ qua"
         },
         "pause": "Tạm dừng tất cả",
+        "pauseTip": "Mọi người làm xong bước hiện tại rồi chờ.",
+        "stop": "Dừng tất cả",
+        "stopTip": "Kết thúc ngay việc của mọi người. Không ai làm tiếp cho đến khi bạn bấm Tiếp tục.",
         "resume": "Tiếp tục",
         "ask": {
             "title": "hỏi",
@@ -8218,6 +8224,7 @@
             "reinforce": "tăng cường cho {{name}}",
             "withdraw": "đã rút lui",
             "paused": "Đội ngũ đã tạm dừng",
+            "stopped": "Đội ngũ đã dừng",
             "resumed": "Đội ngũ đã tiếp tục",
             "failed": "Tổng kết: {{n}}/{{of}} mục tiêu thất bại",
             "debrief": "Tổng kết"

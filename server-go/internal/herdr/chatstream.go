@@ -151,6 +151,7 @@ func (s *Service) OpenChatStream(pane, from string, send func(*jsonx.Object)) (*
 					c.tools[it.Tool.ID()] = it
 				}
 			}
+			t.KeepSaid(c.tools, page.Items)
 			c.watchAgents(page.Items)
 			c.finished(page.Items)
 		}

@@ -381,4 +381,60 @@ final class AgentAttentionTests: XCTestCase {
         XCTAssertEqual(split.working.map(\.id), ["t-lead"])
         XCTAssertEqual(split.settled.map(\.id), ["t-sleep", "t-shell", "t-idle"])
     }
+
+    /// One walk over the panes says what asking tab by tab says: workers'
+    /// work counts for their lead, a sleeping agent and a shell for nobody
+    /// (postmortem/688).
+    func testOneWalkAgreesWithAskingEachTab() {
+        let states = ["working", "idle", "blocked", "done", "working"]
+        var tabs: [JSONValue] = [], panes: [JSONValue] = []
+        var under: [String: String] = [:], leads = Set<String>()
+        for i in 0..<60 {
+            let tab = "t\(i)"
+            tabs.append(.object(["tab_id": .string(tab), "workspace_id": "w1"]))
+            // Tabs 40… are workers, some of a tab with nothing of its own to do.
+            if i >= 40 { under[tab] = "t\((i * 7) % 40)" }
+            for n in 0..<(i % 3) {
+                let id = "p\(i)-\(n)"
+                var pane: [String: JSONValue] = ["pane_id": .string(id), "workspace_id": "w1", "tab_id": .string(tab), "agent_status": .string(states[(i + n) % 5])]
+                if (i + n) % 4 != 0 { pane["agent"] = "claude" }
+                if (i + n) % 7 == 0 { pane["sleeping"] = .bool(true) }
+                if i % 11 == 1 { leads.insert(id) }
+                panes.append(.object(pane))
+            }
+        }
+        let snap = HerdrSnapshot(.object([
+            "workspaces": .array([.object(["workspace_id": "w1", "label": "alma"])]), "tabs": .array(tabs), "panes": .array(panes),
+        ]))
+        let none: [String: String] = [:], quiet = Set<String>()
+        for (nest, active) in [(none, quiet), (under, quiet), (none, leads), (under, leads)] {
+            let busy = AgentAttention.workingHomes(snap, under: nest, activeLeadPanes: active)
+            let rows = snap.tabs.filter { nest[$0.id] == nil }
+            for tab in rows {
+                XCTAssertEqual(busy.contains(tab.id), AgentAttention.isWorking(tab, snap, under: nest, activeLeadPanes: active), tab.id)
+            }
+            let split = AgentAttention.split(snap, workspaces: snap.workspaces, sort: .herdr, urgent: [], pin: nil, under: nest, activeLeadPanes: active)
+            XCTAssertEqual(split.working.map(\.id), rows.filter { busy.contains($0.id) }.map(\.id))
+            XCTAssertEqual(split.working.count + split.settled.count, rows.count)
+            XCTAssertFalse(split.working.isEmpty)
+        }
+    }
+
+    func testWorkersStandInTheTabsOrder() {
+        let snap = Self.snapshot(["a", "b", "c", "d", "e"].map { ($0, "w1", "claude", "idle") })
+        let under = ["e": "b", "a": "b", "d": "c"]
+        XCTAssertEqual(AgentAttention.workers(snap, under: under), ["b": ["a", "e"], "c": ["d"]])
+        XCTAssertEqual(AgentAttention.workers(snap, under: [:]), [:])
+        XCTAssertEqual(AgentAttention.furtherAgents(snap.tab("b")!, snap, under: under).map(\.id), ["pa", "pe"])
+        XCTAssertEqual(AgentAttention.furtherAgents(snap.tab("e")!, snap, under: under).map(\.id), [])
+    }
+
+    func testAKeptValueIsMadeAgainOnlyForAnotherKey() {
+        let kept = KeptValue<[Int], Int>()
+        XCTAssertEqual(kept([1, 2]) { 3 }, 3)
+        XCTAssertEqual(kept([1, 2]) { XCTFail("made twice"); return 0 }, 3)
+        XCTAssertEqual(kept([2, 2]) { 4 }, 4)
+        XCTAssertEqual(kept([1, 2]) { 5 }, 5, "only the last one is kept")
+        XCTAssertEqual(kept.made, 3)
+    }
 }

@@ -60,7 +60,12 @@ type msgPendState struct {
 
 var msgDupSuffix = lazyre.New(`_dup_\d+$`)
 
-func msgCanonCallID(id string) string { return msgDupSuffix.ReplaceAllString(id, "") }
+func msgCanonCallID(id string) string {
+	if !strings.Contains(id, "_dup_") {
+		return id // nearly all: asked for every call on every frame
+	}
+	return msgDupSuffix.ReplaceAllString(id, "")
+}
 
 // msgPending returns the pending state, (re)starting the watchers when the
 // client changed.
@@ -200,9 +205,12 @@ func msgDropReq[T any](list []T, rid string, id func(T) string) []T {
 	return out
 }
 
+// msgAnyApproval is whether any call waits for approval at all.
+func (a *App) msgAnyApproval() bool { return a.msgPend != nil && len(a.msgPend.approvals) > 0 }
+
 // msgApprovalFor is the pending approval of a tool call.
 func (a *App) msgApprovalFor(toolCallID string) *api.ApprovalRequest {
-	if a.msgPend == nil || toolCallID == "" {
+	if !a.msgAnyApproval() || toolCallID == "" {
 		return nil
 	}
 	canon := msgCanonCallID(toolCallID)

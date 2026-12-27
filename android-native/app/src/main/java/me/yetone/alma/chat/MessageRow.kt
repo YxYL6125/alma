@@ -293,7 +293,6 @@ private fun MessageBody(message: ChatMessage, isLast: Boolean, generating: Boole
  */
 @Composable
 private fun CompactionRow(message: ChatMessage) {
-    var showSummary by remember { mutableStateOf(false) }
     val meta = message.metadata
     val detail = run {
         val bits = mutableListOf<String>()
@@ -303,9 +302,15 @@ private fun CompactionRow(message: ChatMessage) {
         if (o != null && c != null && o > c) bits.add("${compactionTokens(o - c)} saved")
         bits.joinToString(" · ")
     }
+    CompactionMark(meta.compactionSummary, detail, Modifier.padding(horizontal = Theme.Spacing.gutter))
+}
 
+/** The seam itself, in Alma's own chats and in a coding agent's. [summary] is null when it wasn't handed over. */
+@Composable
+internal fun CompactionMark(summary: String?, detail: String = "", modifier: Modifier = Modifier) {
+    var showSummary by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = Theme.Spacing.gutter),
+        modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -315,8 +320,8 @@ private fun CompactionRow(message: ChatMessage) {
                 Modifier
                     .clip(CircleShape)
                     .background(Theme.Surface.code)
-                    .pressable(enabled = meta.compactionSummary != null, scale = 1f, dim = 0.5f) {
-                        if (meta.compactionSummary == null) return@pressable
+                    .pressable(enabled = summary != null, scale = 1f, dim = 0.5f) {
+                        if (summary == null) return@pressable
                         Haptics.selection()
                         showSummary = true
                     }
@@ -332,7 +337,7 @@ private fun CompactionRow(message: ChatMessage) {
         CompactionSeam(Modifier.weight(1f))
     }
     if (showSummary) {
-        CompactionSummarySheet(meta.compactionSummary ?: "", detail) { showSummary = false }
+        CompactionSummarySheet(summary ?: "", detail) { showSummary = false }
     }
 }
 

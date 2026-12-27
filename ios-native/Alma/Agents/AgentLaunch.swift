@@ -897,6 +897,14 @@ struct AgentPickerState: Equatable {
         return nil
     }
 
+    /// The name a command takes for the model in use. A transcript names a
+    /// gateway's model without its prefix, and Codex's /model knows only the
+    /// listed one (Discord: 尉迟恭).
+    static func listedName(_ model: String?, in l: AgentLaunch?) -> String? {
+        guard let model, let l else { return model }
+        return matchInCatalog(model, in: l) ?? model
+    }
+
     /// Unified running-chat picker state for pi, omp, codex, and grok
     /// (mirroring desktop hdc_picker.go).
     static func unifiedRunning(_ s: HerdrAgentSettings, agent: String, launch: AgentLaunch?) -> AgentPickerState {

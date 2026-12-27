@@ -3079,6 +3079,7 @@
             "deliverAlma": "결과는 작업의 채팅에 남아요.",
             "chatId": "채팅 ID",
             "noChats": "아직 채팅이 없어요. 봇에게 메시지를 한 번 보내거나 채팅 ID를 입력하세요.",
+            "noPluginChats": "아직 허용된 채팅이 없어요. 설정 → 채널에서 허용하세요.",
             "weixin": "WeChat",
             "saved": "저장했어요",
             "new": "새 작업",
@@ -4275,6 +4276,7 @@
             },
             "channels": "채널",
             "channelsHint": "여기 있는 채팅은 Alma에서 이 봇과 나눈 대화를 이어 가요 — 어디서든 컨텍스트는 하나예요.",
+            "pluginChatsHint": "플러그인의 채팅은 이 봇과 따로 대화를 이어 가요.",
             "unbind": "연결 해제",
             "noChannels": "아직 채팅이 없어요 — 먼저 Telegram, Discord, Feishu 또는 WeChat 봇에게 메시지를 보내세요.",
             "bindById": "채팅 ID로 추가…",
@@ -8135,7 +8137,8 @@
             "last": "지난 작전",
             "mvp": "MVP {{name}}",
             "retreat": "후퇴",
-            "paused": "일시 중지됨"
+            "paused": "일시 중지됨",
+            "stopped": "중지됨"
         },
         "role": {
             "cmd": "커맨더",
@@ -8291,6 +8294,9 @@
             "ignore": "그대로 두기"
         },
         "pause": "모두 일시 중지",
+        "pauseTip": "각자 지금 하는 단계를 마친 뒤 기다려요.",
+        "stop": "모두 중지",
+        "stopTip": "모두의 현재 작업을 바로 끝냅니다. 재개하기 전에는 아무도 움직이지 않아요.",
         "resume": "재개",
         "ask": {
             "title": "질문",
@@ -8316,6 +8322,7 @@
             "reinforce": "{{name}} 증원",
             "withdraw": "철수함",
             "paused": "스쿼드가 일시 중지됐어요",
+            "stopped": "스쿼드가 중지됐어요",
             "resumed": "스쿼드가 재개했어요",
             "failed": "결과 보고: 목표 {{of}}개 중 {{n}}개 실패",
             "debrief": "결과 보고"

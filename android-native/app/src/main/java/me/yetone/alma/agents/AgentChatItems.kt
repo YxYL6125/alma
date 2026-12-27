@@ -851,6 +851,9 @@ private fun Modifier.onShortTap(action: () -> Unit): Modifier = pointerInput(Uni
 @Composable
 private fun NoticeView(item: HerdrChatItem, run: Int) {
     val text = (item.text ?: "").trim()
+    // Codex wrote pages for itself when it compacted the context
+    // (X: elespitter): shown when asked for, as in Alma's own chats.
+    item.summary?.trim()?.takeIf { it.isNotEmpty() }?.let { me.yetone.alma.chat.CompactionMark(it); return }
     val command = SlashCommand.parse(text)
     if (command != null) {
         if (run > 1) CommandRerunLine(command, run, item.time) else CommandCard(command, item.time)

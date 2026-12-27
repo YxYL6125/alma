@@ -80,6 +80,7 @@ func (s *Service) Register(r *router.Registry, group string) {
 	post("/api/legion/reinforce", ok, plain(s.Reinforce))
 	post("/api/legion/withdraw", ok, withCtx(s.Withdraw))
 	post("/api/legion/pause", ok, plain(s.Pause))
+	post("/api/legion/stop", ok, withCtx(s.StopOp))
 	post("/api/legion/retry", ok, plain(s.Retry))
 	post("/api/legion/followup", ok, plain(s.Followup))
 	post("/api/legion/perk", ok, plain(s.Perk))

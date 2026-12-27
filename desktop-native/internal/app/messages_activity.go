@@ -33,12 +33,61 @@ const (
 type msgPhase struct {
 	kind  string // thinking, exploring, making, running, generic
 	items []int  // part indices
+
+	keys *msgPhaseKeys // what its elements are keyed by, made when first drawn
+}
+
+// msgPhaseKeys is the keys of a phase and of its rows. They only depend on
+// where the phase sits, and a long run asks for hundreds of them each frame.
+type msgPhaseKeys struct {
+	seg  string // the segment and place they were made for
+	idx  int
+	wrap any    // the element's key
+	cull string // the phase's in msg_toolcull.go
+	rows []msgRowKeys
+}
+
+type msgRowKeys struct {
+	key         any    // open, as an element's key
+	open, close string // in msg_toolcull.go, by whether the row is open
+}
+
+func (ph *msgPhase) keysFor(seg string, idx int) *msgPhaseKeys {
+	if k := ph.keys; k != nil && k.seg == seg && k.idx == idx {
+		return k
+	}
+	k := &msgPhaseKeys{seg: seg, idx: idx}
+	if n := strconv.Itoa(idx); ph.kind == "thinking" {
+		k.wrap, k.cull = "think"+n, seg+"-think-"+n
+	} else {
+		k.wrap, k.cull = "ph"+n, seg+"-ph-"+n
+	}
+	ph.keys = k
+	return k
+}
+
+// row is the keys of the phase's nth item.
+func (k *msgPhaseKeys) row(ph *msgPhase, n int) *msgRowKeys {
+	if len(k.rows) != len(ph.items) {
+		k.rows = make([]msgRowKeys, len(ph.items))
+	}
+	r := &k.rows[n]
+	if r.key == nil {
+		r.open = k.seg + "-row-" + strconv.Itoa(ph.items[n])
+		r.close = r.open + "/closed"
+		r.key = r.open
+	}
+	return r
 }
 
 type msgGroup struct {
 	kind   int
 	start  int
 	phases []msgPhase
+
+	key    string   // an activity's, made when first drawn
+	tgsIDs []string // the calls tgsKey was made from (tool_group_summary.go)
+	tgsKey string
 }
 
 type msgDerived struct {
@@ -48,6 +97,7 @@ type msgDerived struct {
 	changed   hdcChanges // the lines Write and Edit changed, by the path in resources
 	workedFor string
 	fold      *turnFold // turnfold.go, made when first asked
+	left      *w5Left   // w5_resources.go: resources as they show, the same way
 }
 
 // msgSegState is the segment's selection, kept across row recycling as
@@ -96,17 +146,21 @@ func msgStandalone(pt *api.Part) bool {
 	return fa1Standalone(msgToolName(pt)) // fa1_standalone.go: origin's exact names
 }
 
-func msgSignature(m *api.Message, streaming bool) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "%d|%t|", len(m.Message.Parts), streaming)
+// msgSignature appends what a reply's grouping hangs on to b: its parts'
+// kinds and states.
+func msgSignature(b []byte, m *api.Message, streaming bool) []byte {
+	b = strconv.AppendInt(b, int64(len(m.Message.Parts)), 10)
+	b = append(b, '|')
+	b = strconv.AppendBool(b, streaming)
+	b = append(b, '|')
 	for i := range m.Message.Parts {
 		pt := &m.Message.Parts[i]
-		b.WriteString(pt.Type)
-		b.WriteByte(':')
-		b.WriteString(pt.State)
-		b.WriteByte(',')
+		b = append(b, pt.Type...)
+		b = append(b, ':')
+		b = append(b, pt.State...)
+		b = append(b, ',')
 	}
-	return b.String()
+	return b
 }
 
 // msgDerive groups the parts as groupPartsForRendering does, and works out
@@ -116,11 +170,15 @@ func (a *App) msgDerive(m *api.Message, streaming bool) *msgDerived {
 	s := a.msgState()
 	// n1: b00389e4 a late stopped mark re-derives
 	cut := cpCut(m) // cp_inline.go: a mid-turn compaction splits the rail there
-	sig := msgSignature(m, streaming) + n1MsgSigExtra(m) + "|cp" + strconv.Itoa(cut)
-	if d, ok := s.derived[m.ID]; ok && d.sig == sig {
+	// Asked more than once a frame for every reply in sight: written into
+	// one kept buffer, and a string only when it is new.
+	b := append(msgSignature(s.sig[:0], m, streaming), n1MsgSigExtra(m)...)
+	b = strconv.AppendInt(append(b, "|cp"...), int64(cut), 10)
+	s.sig = b
+	if d, ok := s.derived[m.ID]; ok && d.sig == string(b) {
 		return d
 	}
-	d := &msgDerived{sig: sig}
+	d := &msgDerived{sig: string(b)}
 	parts := m.Message.Parts
 	open := -1 // the open activity group
 	flush := func() { open = -1 }
@@ -361,6 +419,11 @@ func msgStr(v any) string {
 // msgRowFor is rowForToolPart: one terse verb + object (+ diffstat).
 func msgRowFor(pt *api.Part) msgRowLabel { return msgRowHeld(pt, false) }
 
+// msgPartWaits is a call whose own state says it waits for the user's OK.
+func msgPartWaits(pt *api.Part) bool {
+	return pt.State == "approval-requested" || pt.State == "permission-requested"
+}
+
 // msgRowHeld is msgRowFor with held set when a pending approval names the
 // call: the server keeps such a part at input-available, so its state
 // alone reads as running.
@@ -370,7 +433,7 @@ func msgRowHeld(pt *api.Part, held bool) msgRowLabel {
 	r := msgRowLabel{
 		err:     pt.State == "output-error" || pt.State == "output-denied",
 		running: pt.State == "input-streaming" || pt.State == "input-available",
-		waiting: held || pt.State == "approval-requested" || pt.State == "permission-requested",
+		waiting: held || msgPartWaits(pt),
 	}
 	if r.waiting {
 		r.running = false
@@ -603,10 +666,12 @@ func msgPhaseLabelHeld(m *api.Message, ph *msgPhase, live bool, secs int, held f
 	t := func(k, fb string) string { return i18n.T("activity.phase."+k, fb) }
 	// A call held for the user's OK outranks the phase: the header says
 	// what it waits on, as Electron's toolGroupSummary did.
-	for _, i := range ph.items {
-		pt := &m.Message.Parts[i]
-		if r := msgRowHeld(pt, held != nil && held(pt)); r.waiting && live {
-			return t("waiting", "Waiting for approval"), r.object
+	if live {
+		for _, i := range ph.items {
+			pt := &m.Message.Parts[i]
+			if h := held != nil && held(pt); h || msgPartWaits(pt) {
+				return t("waiting", "Waiting for approval"), msgRowHeld(pt, h).object
+			}
 		}
 	}
 	pick := func(liveK, liveFb, pastK, pastFb string) string {
@@ -693,9 +758,12 @@ const msgMaxPhases = 8
 // ---- the segment ----
 
 func (a *App) msgActivity(c *ui.Context, p *theme.Palette, m *api.Message, g *msgGroup, live, turnStreaming bool) {
-	msgNoteShells(m) // msg_shellcmd.go: which shell each BashOutput reads
+	a.msgNoteShells(m) // msg_shellcmd.go: which shell each BashOutput reads
 	s := a.msgState()
-	key := fmt.Sprintf("%s-activity-%d", m.ID, g.start)
+	if g.key == "" {
+		g.key = m.ID + "-activity-" + strconv.Itoa(g.start)
+	}
+	key := g.key
 	st := s.segs[key]
 	if st == nil {
 		st = &msgSegState{selected: -1, hoverPhase: -1}
@@ -735,10 +803,12 @@ func (a *App) msgActivity(c *ui.Context, p *theme.Palette, m *api.Message, g *ms
 	}
 	// A phase holding a tool that waits for approval stays open.
 	pinned := false
-	for i := range phases {
-		for _, it := range phases[i].items {
-			if a.msgApprovalFor(m.Message.Parts[it].ToolCallID) != nil {
-				openIdx, held, pinned = i, true, true
+	if a.msgAnyApproval() {
+		for i := range phases {
+			for _, it := range phases[i].items {
+				if a.msgApprovalFor(m.Message.Parts[it].ToolCallID) != nil {
+					openIdx, held, pinned = i, true, true
+				}
 			}
 		}
 	}
@@ -927,8 +997,14 @@ func (a *App) msgActivity(c *ui.Context, p *theme.Palette, m *api.Message, g *ms
 					for i := range phases {
 						ph := &phases[i]
 						if ph.kind == "thinking" && !allThinking && !(live && i == last) {
+							// With its label, or a long run words and shapes one
+							// for every thought it ever had on every frame.
+							w := ui.Column(c.Key(i)).Gap(3.25)
+							if a.msgRowCulled(c, w, ph.keysFor(key, i).cull+"/said", msgPhaseDone(m, ph)) {
+								continue
+							}
 							verb, rest := msgPhaseLabelHeld(m, ph, false, secsFor(ph), a.msgHeld)
-							ui.Column(c.Key(i)).Gap(3.25).Children(func() {
+							w.Children(func() {
 								a.msgLabel(c, p, verb, rest, p.Foreground.Alpha(.85), false)
 								a.msgPhaseBody(c, p, m, key, st, ph, i, false)
 							})
@@ -989,11 +1065,22 @@ func (a *App) msgPhaseTimeline(c *ui.Context, p *theme.Palette, m *api.Message, 
 		a.msgPhaseBody(c, p, m, segKey, st, ph, phaseIdx, live)
 		return
 	}
-	w := ui.Column(c.Key(fmt.Sprint("ph", phaseIdx))).Gap(6.5)
-	if a.msgRowCulled(c, w, fmt.Sprintf("%s-ph-%d", segKey, phaseIdx), settled) {
+	k := ph.keysFor(segKey, phaseIdx)
+	w := ui.Column(c.Key(k.wrap)).Gap(6.5)
+	if a.msgRowCulled(c, w, k.cull, settled) {
 		return
 	}
 	w.Children(func() { a.msgPhaseBody(c, p, m, segKey, st, ph, phaseIdx, live) })
+}
+
+// msgPhaseDone is a thinking phase no more words come to.
+func msgPhaseDone(m *api.Message, ph *msgPhase) bool {
+	for _, i := range ph.items {
+		if m.Message.Parts[i].State != "done" {
+			return false
+		}
+	}
+	return len(ph.items) > 0
 }
 
 // msgPhaseBody is renderPhaseBody: the thinking text, or a row per tool.
@@ -1005,24 +1092,22 @@ func (a *App) msgPhaseTimeline(c *ui.Context, p *theme.Palette, m *api.Message, 
 func (a *App) msgPhaseBody(c *ui.Context, p *theme.Palette, m *api.Message, segKey string, st *msgSegState, ph *msgPhase, phaseIdx int, live bool) {
 	s := a.msgMarkdown(p)
 	if ph.kind == "thinking" {
-		var parts []string
-		for _, i := range ph.items {
-			if t := strings.TrimSpace(m.Message.Parts[i].Text); t != "" {
-				parts = append(parts, t)
-			}
-		}
-		body := ui.Column(c.Key(fmt.Sprint("think", phaseIdx)))
+		k := ph.keysFor(segKey, phaseIdx)
+		body := ui.Column(c.Key(k.wrap))
 		if body.Hovered() {
 			st.hoverPhase = phaseIdx
 		}
-		done := len(ph.items) > 0
-		for _, i := range ph.items {
-			done = done && m.Message.Parts[i].State == "done"
-		}
-		if a.msgRowCulled(c, body, fmt.Sprintf("%s-think-%d", segKey, phaseIdx), done) { // msg_toolcull.go
+		done := msgPhaseDone(m, ph)
+		if a.msgRowCulled(c, body, k.cull, done) { // msg_toolcull.go
 			return
 		}
 		body.Children(func() {
+			var parts []string
+			for _, i := range ph.items {
+				if t := strings.TrimSpace(m.Message.Parts[i].Text); t != "" {
+					parts = append(parts, t)
+				}
+			}
 			src := a.mzThinkText(m, phaseIdx, strings.Join(parts, "\n\n")) // mz_src.go
 			if live && !done {
 				markdown.Stream(c, src, &s.think)
@@ -1032,21 +1117,23 @@ func (a *App) msgPhaseBody(c *ui.Context, p *theme.Palette, m *api.Message, segK
 		})
 		return
 	}
-	for _, i := range ph.items {
+	keys := ph.keysFor(segKey, phaseIdx)
+	for n, i := range ph.items {
 		pt := &m.Message.Parts[i]
 		if !pt.IsTool() {
 			continue
 		}
-		rowKey := fmt.Sprintf("%s-row-%d", segKey, i)
+		k := keys.row(ph, n)
+		rowKey := k.open
 		forced := a.msgApprovalFor(pt.ToolCallID) != nil
 		open := a.ux25ToolOpen(s.rows, rowKey, pt) || forced // ux25_toolexpand.go
-		wrap := ui.Column(c.Key(rowKey))
+		wrap := ui.Column(c.Key(k.key))
 		if wrap.Hovered() {
 			st.hoverPhase = phaseIdx
 		}
-		cullKey := rowKey
+		cullKey := k.open
 		if !open {
-			cullKey += "/closed"
+			cullKey = k.close
 		}
 		if !forced && a.msgToolCulled(c, wrap, cullKey, pt) { // msg_toolcull.go
 			continue

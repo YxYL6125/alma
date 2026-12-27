@@ -3,6 +3,7 @@
 // they never clash with Alma's own workspaces.
 
 import Foundation
+import os
 
 /// The lifecycle state herdr reports for an agent.
 enum AgentStatus: String, Sendable, Comparable {
@@ -142,16 +143,31 @@ struct HerdrTab: Identifiable, Hashable, Sendable {
         agentStatus = AgentStatus(j["agent_status"])
     }
 
-    private static let unnamedTabRe = try! NSRegularExpression(pattern: #"^(\d+|tab \d+)$"#, options: [.caseInsensitive])
-
     /// Whether someone named the tab: one nobody named carries its number
-    /// for a label ("3"), which reads as nothing to do with the conversation.
+    /// for a label ("3" or "tab 3"), which reads as nothing to do with the
+    /// conversation. Every list asks this of every chat, so it is a look at
+    /// the letters, not a pattern (postmortem 707).
     var isNamed: Bool {
-        let l = label.trimmingCharacters(in: .whitespaces)
-        return !l.isEmpty && Self.unnamedTabRe.firstMatch(in: l, range: NSRange(l.startIndex..., in: l)) == nil
+        guard let first = label.utf8.first else { return false }
+        // A plain letter other than the t of "tab": named.
+        if (0x41...0x5A).contains(first & 0xDF), first & 0xDF != 0x54 { return true }
+        var name = label.trimmingCharacters(in: .whitespaces)[...]
+        if name.prefix(4).lowercased() == "tab ", name.count > 4 { name = name.dropFirst(4) }
+        return !name.unicodeScalars.allSatisfy { $0.properties.numericType == .decimal }
     }
 
-    var displayName: String { isNamed ? label : String(localized: "Tab \(number)") }
+    /// "Tab 3" in the app's language, by number: looked up once, not for
+    /// every chat of a search at every letter.
+    private static let numbered = OSAllocatedUnfairLock(initialState: [Int: String]())
+
+    var displayName: String {
+        if isNamed { return label }
+        let number = number
+        if let kept = Self.numbered.withLock({ $0[number] }) { return kept }
+        let made = String(localized: "Tab \(number)")
+        Self.numbered.withLock { $0[number] = made }
+        return made
+    }
 }
 
 struct HerdrUsageLimit: Hashable, Sendable {
@@ -728,7 +744,7 @@ struct HerdrSnapshot: Equatable, Sendable {
     /// first pane.
     func leadPane(in tab: HerdrTab) -> HerdrPane? {
         let list = panes(in: tab)
-        guard !list.isEmpty else { return nil }
+        guard list.count > 1 else { return list.first }
         let inTab = Set(list.map(\.id))
         var isParent = Set<String>()
         for p in list {
@@ -1057,6 +1073,9 @@ struct HerdrToolCall: Hashable, Sendable {
     var done: Bool
     /// A background job's start, so its card can say how long it ran.
     var startedAt: Date?
+    /// The files it gave the user with `alma send`. Read once: the chat asks
+    /// each time it draws.
+    private(set) var sent: [HerdrSent.Sent] = []
 
     init?(_ j: JSONValue) {
         guard let id = j["id"]?.string, let name = j["name"]?.string else { return nil }
@@ -1071,6 +1090,7 @@ struct HerdrToolCall: Hashable, Sendable {
         startedAt = j["started_at"]?.string.flatMap {
             (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0)) ?? (try? Date.ISO8601FormatStyle().parse($0))
         }
+        sent = HerdrSent.sends(self)
     }
 
     func string(_ key: String) -> String? { input[key]?.string }

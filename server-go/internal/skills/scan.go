@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/yetone/alma/server-go/internal/fsanswer"
 	"github.com/yetone/alma/server-go/internal/jsonx"
 )
 
@@ -145,6 +146,10 @@ func localizedDescriptions(meta *jsonx.Object) *jsonx.Object {
 // root (hidden folders and node_modules excepted).
 const skillGroupDepth = 3
 
+// skillWait is how long a scan waits for a folder macOS guards. Somebody at
+// the Mac who presses Allow later has its skills at the next scan.
+const skillWait = 3 * time.Second
+
 // scanDir is scanSkillsDirectory: every subdirectory (or symlink to one)
 // with a SKILL.md that parses, in name order (libuv sorts scandir); a
 // subdirectory with no SKILL.md is scanned the same way, depth first.
@@ -154,6 +159,12 @@ func scanDir(dir, source string) []*jsonx.Object {
 
 func scanDirDepth(dir, source string, depth int) []*jsonx.Object {
 	if _, err := os.Stat(dir); err != nil {
+		return nil
+	}
+	// A skill linked into Documents of a locked Mac: its open never returns,
+	// and every turn waited for it (#584). Folders below are inside this
+	// one, so only a link is asked about again.
+	if depth == 0 && !fsanswer.Answers(dir, skillWait) {
 		return nil
 	}
 	entries, err := os.ReadDir(dir)
@@ -173,6 +184,9 @@ func scanDirDepth(dir, source string, depth int) []*jsonx.Object {
 				continue
 			}
 			isDir = st.IsDir()
+			if isDir && !fsanswer.Answers(skillDir, skillWait) {
+				continue
+			}
 		}
 		if !isDir {
 			continue
@@ -251,6 +265,11 @@ func readSkillMd(file string) (md *skillMd, ok bool) {
 		skillMds.Unlock()
 		if md != nil && md.size == st.Size() && md.mtime.Equal(st.ModTime()) {
 			return md, true
+		}
+	}
+	if l, err := os.Lstat(file); err == nil && l.Mode()&os.ModeSymlink != 0 {
+		if real, err := filepath.EvalSymlinks(file); err == nil && !fsanswer.Answers(filepath.Dir(real), skillWait) {
+			return nil, false
 		}
 	}
 	raw, err := os.ReadFile(file)

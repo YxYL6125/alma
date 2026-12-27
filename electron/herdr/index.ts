@@ -7202,6 +7202,7 @@ async function serveChatStream(svc: HerdrService, ws: WebSocket, url: URL): Prom
             for (const item of seed) {
                 if (item.tool && !item.tool.done) tools.set(item.tool.id, item);
             }
+            transcript.keepSaid(tools, seed);
             watchAgents(seed);
             piLive?.finished(seed);
         } catch {

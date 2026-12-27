@@ -171,28 +171,65 @@ func (a *App) artHdSwitch() {
 		return
 	}
 	s.lastCurrent = owner
-	if owner == "" || !s.open {
+	if owner == "" {
+		return
+	}
+	if s.hdShown != owner {
+		delete(s.hdNew, s.hdShown) // seen and left: no longer new
+		s.hdShown = owner
+	}
+	if _, fresh := s.hdNew[owner]; fresh && s.open && s.tab == artTabTerminal {
+		a.artHdShut(s)
+	}
+	if !s.open {
 		return
 	}
 	a.artBind(owner)
 }
 
-// artHdGuardNewChat keeps a newly sent Herdr chat from auto-opening the
-// right sidebar Terminal when handing over from the new-chat page (where the
-// dock was hidden because no pane existed yet). If the dock was left open on
-// Terminal it closes now; otherwise owner is remembered so artHdBind will not
-// pop open a saved Terminal tab once the workspace resolves.
-func (a *App) artHdGuardNewChat(owner string) {
-	s := a.artS()
-	if !s.hd || !s.open {
+// artHdGuardNewChat keeps the Terminal from coming up unasked beside a chat
+// its first message has just made. The new-chat page has no pane and so no
+// dock, but the dock is still open as another chat left it, and slides in
+// with the new chat: on the Terminal it was left on, or on the one its
+// folder was last on. here is whether the new-chat page is still on screen;
+// when it isn't, the chat there keeps its dock, and the new one is guarded
+// once it is opened.
+func (a *App) artHdGuardNewChat(owner string, here bool) {
+	s := a.artSFor(true)
+	if s.hdNew == nil {
+		s.hdNew = map[string]bool{}
+	}
+	s.hdNew[owner] = true
+	if here && s.open && s.tab == artTabTerminal {
+		a.artHdShut(s)
+	}
+}
+
+// artHdPicked notes that the person picked a tab in the chat on screen: the
+// Terminal makes a new chat one like any other, another tab stays.
+func (a *App) artHdPicked(s *artState, tab string) {
+	owner := a.artOwner()
+	if _, fresh := s.hdNew[owner]; !fresh {
 		return
 	}
-	if s.tab == artTabTerminal {
-		s.hdNoAutoTerm = ""
-		a.artSetOpen(false)
+	if tab == artTabTerminal {
+		delete(s.hdNew, owner)
+	} else {
+		s.hdNew[owner] = false
+	}
+}
+
+// artHdShut closes the herdr page's dock for a new chat. Not the person's
+// close: focus mode is kept for the next dock, as on a thread switch.
+func (a *App) artHdShut(s *artState) {
+	if a.artS() != s { // an Alma chat is on screen, with a dock of its own
+		s.open, s.contentVisible, s.contentAt, s.contentFlip = false, false, time.Time{}, false
+		artPrefSet(artHdOpenPref, false)
 		return
 	}
-	s.hdNoAutoTerm = owner
+	s.switchClose = true
+	a.artSetOpen(false)
+	s.switchClose = false
 }
 
 // artHdClient is the client for a pane's computer, made once per host.
@@ -282,9 +319,9 @@ func (a *App) artHdBind(owner string) {
 				return
 			}
 			same := s.wsID == ws.ID && s.client == cl
-			noAutoTerm := s.hdNoAutoTerm == owner
-			if noAutoTerm {
-				s.hdNoAutoTerm = ""
+			untouched, fresh := s.hdNew[owner]
+			if fresh {
+				s.hdNew[owner] = false
 			}
 			s.threadID, s.hdCwd = owner, cwd
 			a.bpSetHost(ws.ID, host)
@@ -313,11 +350,11 @@ func (a *App) artHdBind(owner string) {
 			} else if s.tab == artTabSideChat && s.open {
 				// So do side chats: this session's now (ux34_side_agent.go).
 			} else if t := artSavedTab(ws.ID); t != "" && artHdTab(t) {
-				if noAutoTerm && t == artTabTerminal {
-					a.artSetOpen(false)
-				} else {
+				if !fresh || !s.open || t != artTabTerminal {
 					s.tab = t
-				}
+				} else if untouched {
+					a.artHdShut(s)
+				} // else the tab on screen stays: its folder moved
 			}
 			a.artWatch(ws.ID)
 			a.artWorkspaceBound()

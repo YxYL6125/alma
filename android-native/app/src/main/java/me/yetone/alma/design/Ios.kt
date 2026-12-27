@@ -711,7 +711,7 @@ private fun SectionHead(header: String, modifier: Modifier = Modifier) {
 
 /** What follows a card: its footer, and the way to the next one. */
 @Composable
-private fun SectionFoot(footer: String?, modifier: Modifier = Modifier) {
+internal fun SectionFoot(footer: String?, modifier: Modifier = Modifier) {
     Column(modifier) {
         if (footer != null) {
             // iOS inherits RootView's foreground (Theme.Text.primary) here, not
@@ -728,9 +728,10 @@ private fun SectionFoot(footer: String?, modifier: Modifier = Modifier) {
 /**
  * An [IosSection] of any number of rows, as items of a lazy list: only the rows
  * near the screen are made, each with its piece of the card (postmortem 568).
+ * A section with an [id] glides to its new place when the list above it changes.
  */
-fun <T> LazyListScope.iosSection(rows: List<T>, key: (T) -> String, footer: String? = null, header: String? = null, row: @Composable (Int, T) -> Unit) {
-    if (header != null) item(contentType = "head") { SectionHead(header, Modifier.padding(horizontal = SettingsGrid.pagePadX)) }
+fun <T> LazyListScope.iosSection(rows: List<T>, key: (T) -> String, footer: String? = null, header: String? = null, id: String? = null, row: @Composable (Int, T) -> Unit) {
+    if (header != null) item(id?.let { "$it-head" }, contentType = "head") { SectionHead(header, (if (id != null) Modifier.animateItem() else Modifier).padding(horizontal = SettingsGrid.pagePadX)) }
     // A lazy list stops the app at a key it has seen: a second one goes by its place.
     val seen = HashSet<String>(rows.size * 2)
     val keys = rows.mapIndexed { i, r -> key(r).takeIf(seen::add) ?: i }
@@ -738,9 +739,9 @@ fun <T> LazyListScope.iosSection(rows: List<T>, key: (T) -> String, footer: Stri
         val top = if (i == 0) SettingsGrid.cardRadius else 0.dp
         val bottom = if (i == rows.lastIndex) SettingsGrid.cardRadius else 0.dp
         val ends = if (i == 0 || i == rows.lastIndex) Modifier.clip(RoundedCornerShape(top, top, bottom, bottom)) else Modifier
-        Box(Modifier.padding(horizontal = SettingsGrid.pagePadX).fillMaxWidth().then(ends).background(LocalSectionFill.current ?: Theme.Surface.cell)) { row(i, r) }
+        Box((if (id != null) Modifier.animateItem() else Modifier).padding(horizontal = SettingsGrid.pagePadX).fillMaxWidth().then(ends).background(LocalSectionFill.current ?: Theme.Surface.cell)) { row(i, r) }
     }
-    item(contentType = "foot") { SectionFoot(footer, Modifier.padding(horizontal = SettingsGrid.pagePadX)) }
+    item(id?.let { "$it-foot" }, contentType = "foot") { SectionFoot(footer, (if (id != null) Modifier.animateItem() else Modifier).padding(horizontal = SettingsGrid.pagePadX)) }
 }
 
 /**

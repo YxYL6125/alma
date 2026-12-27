@@ -1,6 +1,7 @@
 package app
 
 import (
+	"fmt"
 	"image/png"
 	"net/http"
 	"os"
@@ -139,6 +140,50 @@ func TestFallbackModelResets(t *testing.T) {
 	}
 }
 
+// A provider's name in the list folds its models, in the setting the
+// composer's picker uses too; a search shows them all the same (X:
+// @0x0000001b).
+func TestToolModelListFoldsProviders(t *testing.T) {
+	sh := modelResetHarness(t, "general", nil)
+	sh.click(t, "gpt-5-mini")
+	sh.frames(20)
+	if !sh.tt.HasText("gpt-5-nano") {
+		t.Fatalf("the list does not show the provider's models: %q", sh.tt.Texts())
+	}
+	sh.click(t, "OpenAI")
+	sh.waitPut(t, 1)
+	sh.frames(20)
+	sh.mu.Lock()
+	saved := fmt.Sprint(sh.puts[len(sh.puts)-1]["collapsedModelProviders"])
+	sh.mu.Unlock()
+	if saved != "[p1]" {
+		t.Errorf("saved collapsedModelProviders = %s, want [p1]", saved)
+	}
+	if sh.tt.HasText("gpt-5-nano") || !sh.tt.HasText("OpenAI") || !sh.a.sw.toolPick.open {
+		t.Fatalf("folding OpenAI left: %q (open %v)", sh.tt.Texts(), sh.a.sw.toolPick.open)
+	}
+	// Typing goes on in the search field and finds the folded model.
+	sh.tt.Type("nano")
+	sh.frames(20)
+	if !sh.tt.HasText("gpt-5-nano") {
+		t.Fatalf("a search does not find a folded provider's model: %q", sh.tt.Texts())
+	}
+	sh.a.sw.toolPick.search = ""
+	sh.frames(20)
+	if sh.tt.HasText("gpt-5-nano") {
+		t.Error("the provider unfolded after a search")
+	}
+	sh.click(t, "OpenAI")
+	sh.waitPut(t, 2)
+	sh.frames(20)
+	if !sh.tt.HasText("gpt-5-nano") {
+		t.Fatalf("a second click does not bring the models back: %q", sh.tt.Texts())
+	}
+	if len(sh.a.collapsedProv) != 0 {
+		t.Errorf("still folded: %v", sh.a.collapsedProv)
+	}
+}
+
 // Shots of the picker's row and its list, for looking at: set
 // ALMA_SETTINGS_SHOTS to a folder.
 func TestToolModelResetShots(t *testing.T) {
@@ -157,6 +202,10 @@ func TestToolModelResetShots(t *testing.T) {
 		sh.click(t, "gpt-5-mini")
 		sh.frames(40)
 		modelResetShot(t, sh, filepath.Join(dir, "model-reset-list-"+mode+".png"))
+		sh.click(t, "OpenAI")
+		sh.frames(40)
+		modelResetShot(t, sh, filepath.Join(dir, "model-reset-folded-"+mode+".png"))
+		sh.click(t, "OpenAI")
 		sh.a.sw.toolPick.open = false
 		sh.frames(40)
 	}

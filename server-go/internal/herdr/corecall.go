@@ -359,6 +359,9 @@ func (s *CoreSource) terminal(id string) (*jsonx.Object, error) {
 	if t == nil {
 		t = jsonx.NewObject()
 	}
+	if MachineOf(addressOf(t)) == "" {
+		s.followAgentFolders([]*jsonx.Object{t})
+	}
 	return t, nil
 }
 

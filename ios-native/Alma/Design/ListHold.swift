@@ -33,6 +33,12 @@ final class ListHold {
     /// The order stands: whatever changed is shown later.
     var held: Bool { down || gliding || Date.now < until }
 
+    /// Within a screen of its top: a slide back there is a short one.
+    var nearTop: Bool {
+        guard let list else { return false }
+        return list.contentOffset.y + list.adjustedContentInset.top < list.bounds.height
+    }
+
     /// The list whose touches count. A list built anew takes over.
     func follow(_ list: UIScrollView) {
         guard self.list !== list else { return }

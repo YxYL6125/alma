@@ -20,7 +20,7 @@ import (
 var (
 	uiStallAfter   = 4 * time.Second
 	uiStallCalm    = 4 * time.Second
-	uiStallMaxLogs = 5
+	uiStallMaxLogs = 5 // an hour
 	uiStallOnce    sync.Once
 )
 
@@ -34,7 +34,8 @@ func uiStallWatchStart() {
 func uiStallWatch() {
 	logged := 0
 	var built uint64
-	for logged < uiStallMaxLogs {
+	var hour time.Time
+	for {
 		time.Sleep(time.Second)
 		if now := uiBuilds.Load(); now != built {
 			built = now
@@ -49,7 +50,13 @@ func uiStallWatch() {
 			continue
 		case <-time.After(uiStallAfter):
 		}
-		logged++
+		if time.Since(hour) > time.Hour {
+			hour, logged = time.Now(), 0
+		}
+		if logged++; logged > uiStallMaxLogs {
+			<-done
+			continue
+		}
 		log.Printf("[ui-stall] the UI thread has not answered for %s; main goroutine:\n%s", uiStallAfter, uiMainStack())
 		<-done
 		log.Printf("[ui-stall] the UI thread answered after %s", time.Since(start).Round(100*time.Millisecond))

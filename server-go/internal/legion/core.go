@@ -297,9 +297,12 @@ type Op struct {
 	SignedOff   bool        `json:"signedOff,omitempty"`
 	BudgetAsked bool        `json:"budgetAsked,omitempty"`
 	LeadCost    float64     `json:"leadCost,omitempty"`
-	// PausedWhy is what paused it: budget, halt, or the user ("").
+	// PausedWhy is what paused it: budget, halt, the user's stop (whyStop),
+	// or the user ("").
 	PausedWhy string `json:"pausedWhy,omitempty"`
-	Stall     *Stall `json:"stall,omitempty"`
+	// Halted are those stopped in the middle of their work (stop.go).
+	Halted []*Halt `json:"halted,omitempty"`
+	Stall  *Stall  `json:"stall,omitempty"`
 }
 
 // Ask is a question for the user.

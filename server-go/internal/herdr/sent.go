@@ -2,13 +2,15 @@ package herdr
 
 // GET /api/herdr/sent?pane=&path= — a file an agent in a herdr pane sent
 // the user with `alma send file|photo|widget …` (electron/herdr/send-skill.ts),
-// for the phone to open from its card or draw as a widget. Only a path that a finished,
-// successful `alma send` in the pane's own transcript names is served, so
-// the route hands out nothing an agent did not send. The desktop reads
-// the same calls in desktop-native/internal/app/hdc_filecards.go.
+// for the phone to open from its card or draw as a widget. Only a path that
+// `alma send` in the pane's own transcript says it sent is served, or one a
+// finished, successful call's command line names, so the route hands out
+// nothing an agent did not send. The desktop reads the same calls in
+// desktop-native/internal/app/hdc_filecards.go.
 
 import (
 	"bytes"
+	"encoding/json"
 	"maps"
 	"mime"
 	"net/http"
@@ -143,7 +145,11 @@ func (s *Service) sentIn(t *herdrtranscript.Transcript) (map[string]bool, error)
 		}
 	}
 	add := func(it *herdrtranscript.Item) {
-		if it == nil || it.Tool == nil || !it.Tool.Done() || it.Tool.IsError() || it.Tool.Name() != "Bash" {
+		if it == nil || it.Tool == nil || !it.Tool.Done() {
+			return
+		}
+		sc.output(it.Tool.Result())
+		if it.Tool.IsError() || it.Tool.Name() != "Bash" {
 			return
 		}
 		for _, f := range SentFiles(it.Tool.Command()) {
@@ -186,15 +192,83 @@ func (s *Service) sentIn(t *herdrtranscript.Transcript) (map[string]bool, error)
 	return maps.Clone(sc.sent), nil
 }
 
+// output adds the files a call's output says were sent: `alma send` prints
+// each on a line of its own (bin/alma). The command line alone does not tell
+// when it runs "$A" send file …, names the file by "$F" or $(pwd), or calls a
+// script, and a later step that failed takes no send back.
+func (sc *sentScan) output(out string) {
+	if !strings.Contains(out, sentWord) {
+		return
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if p := herdrtranscript.SentLine(line); filepath.IsAbs(p) {
+			sc.sent[filepath.Clean(p)] = true
+		}
+	}
+}
+
+// claudeOutput is output for a Claude Code line that carries a result, read
+// as it is written: whichever call it answers, and past where the chat clips.
+func (sc *sentScan) claudeOutput(line []byte) {
+	var e struct {
+		Message struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+		ToolUseResult json.RawMessage `json:"toolUseResult"`
+	}
+	if json.Unmarshal(line, &e) != nil {
+		return
+	}
+	var blocks []struct {
+		Type    string          `json:"type"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(e.Message.Content, &blocks) != nil {
+		return // the person's own words
+	}
+	results := false
+	for _, b := range blocks {
+		if b.Type != "tool_result" {
+			continue
+		}
+		results = true
+		var text string
+		if json.Unmarshal(b.Content, &text) == nil {
+			sc.output(text)
+			continue
+		}
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(b.Content, &parts) == nil {
+			for _, p := range parts {
+				sc.output(p.Text)
+			}
+		}
+	}
+	// A command run from a script has its output only here.
+	var ran struct {
+		Stdout string `json:"stdout"`
+	}
+	if results && json.Unmarshal(e.ToolUseResult, &ran) == nil {
+		sc.output(ran.Stdout)
+	}
+}
+
+// sentWord is in every line `alma send` prints for a file it sent.
+const sentWord = "their Alma chat"
+
 var (
+	sentWordB   = []byte(sentWord)
 	sendWord    = []byte("send")
 	toolUseWord = []byte(`"tool_use"`)
+	resultWord  = []byte(`"tool_result"`)
 )
 
 // readClaude reads what was added to a Claude Code session, parsing only
-// the lines that tell: a call whose command may send a file (SentFiles
-// wants "send" in it), and the results of the calls that do. All of a
-// session of gigabytes was parsed for its first card.
+// the lines that tell: a result that says a file was sent, a call whose
+// command may send one (SentFiles wants "send" in it), and the results of the
+// calls that do. All of a session of gigabytes was parsed for its first card.
 func (sc *sentScan) readClaude(t *herdrtranscript.Transcript, add func(*herdrtranscript.Item)) error {
 	tells := func(line []byte) bool {
 		for id := range sc.tools {
@@ -206,7 +280,13 @@ func (sc *sentScan) readClaude(t *herdrtranscript.Transcript, add func(*herdrtra
 	}
 	var failed error
 	next, err := eachLine(t.Path, func(line []byte, _ int64) {
-		if failed != nil || !tells(line) {
+		if failed != nil {
+			return
+		}
+		if bytes.Contains(line, sentWordB) && bytes.Contains(line, resultWord) {
+			sc.claudeOutput(line)
+		}
+		if !tells(line) {
 			return
 		}
 		items, err := t.Parse(line, sc.tools)

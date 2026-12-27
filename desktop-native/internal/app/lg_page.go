@@ -75,6 +75,30 @@ type lgDeployForm struct {
 	err  string
 	// scoutOnly: send only the scout, for a briefing to read first.
 	scoutOnly bool
+	kept      string // the task as last kept for this squad (lgDraftKey)
+}
+
+// lgDraftKey is where a squad's unsent task is kept: closing the dialog,
+// or Alma, does not lose what was written in it (X: @KoKoQwQ46).
+func lgDraftKey(host, squad string) string { return "legion-draft:" + host + ":" + squad }
+
+// lgOpenDeploy opens the deploy dialog with the squad's unsent task.
+func (st *lgState) lgOpenDeploy(squad string) {
+	if st.deploy.busy { // still on its way: show it, don't start another
+		st.deploy.open = true
+		return
+	}
+	task, _ := cvLocalGet(lgDraftKey(st.host, squad))
+	st.deploy = lgDeployForm{open: true, pres: st.deploy.pres, task: task, kept: task}
+}
+
+// lgKeepDraft keeps task as the squad's unsent one; an empty one is dropped.
+func lgKeepDraft(host, squad, task string) {
+	if strings.TrimSpace(task) == "" {
+		cvLocalDel(lgDraftKey(host, squad))
+		return
+	}
+	cvLocalSet(lgDraftKey(host, squad), task)
 }
 
 type lgKey struct {
@@ -879,7 +903,7 @@ func (a *App) lgHeader(c *ui.Context, p *theme.Palette) {
 			}
 			ui.Box(c.Key("lg-deploy-tip")).Shrink(0).Tooltip(tip).Children(func() {
 				if g4Btn(c.Key("lg-deploy"), p, g4B{v: g4Primary, sm: true, icon: lgIPlay, iconSize: 10, label: i18n.T("legion.deploy", "Deploy"), disabled: len(s.Slots) == 0}).Clicked() {
-					st.deploy = lgDeployForm{open: true, pres: st.deploy.pres}
+					st.lgOpenDeploy(s.ID)
 				}
 			})
 		}
@@ -1189,7 +1213,8 @@ func (a *App) lgDeployDialog(c *ui.Context, p *theme.Palette) {
 					return
 				}
 				close()
-				f.task = ""
+				lgKeepDraft(host, id, "")
+				f.task, f.kept = "", ""
 				a.lgFetchOf(st)
 				ref := out.Lead
 				if out.ThreadID != "" {
@@ -1203,10 +1228,18 @@ func (a *App) lgDeployDialog(c *ui.Context, p *theme.Palette) {
 	if s != nil {
 		name, folder = s.Name, c1ArtShowPath(s.Cwd)
 	}
-	bdDialog(c, p, "lg-deploy-dlg", &f.pres, f.open, close, 480, func() {
+	if s != nil && f.open && !f.busy && f.task != f.kept {
+		f.kept = f.task
+		lgKeepDraft(st.host, s.ID, f.task)
+	}
+	// Room for a long task: eight lines from the start, more as it grows,
+	// as far as the window goes.
+	_, wh := c.Size()
+	most := min(24, max(8, int((wh-300)/20)))
+	bdDialog(c, p, "lg-deploy-dlg", &f.pres, f.open, close, 640, func() {
 		g4DlgHeader(c, p, i18n.T("legion.deployTitle", "Deploy {{name}}", "name", name), folder)
 		ui.Column(c).Gap(10).Padding(6.5, 19.5).Children(func() {
-			in := g3Textarea(c.Key("lg-task"), p, &f.task, i18n.T("legion.taskPlaceholder", "What is the operation? e.g. Ship offline mode for the iOS app"), 8)
+			in := g3Textarea(c.Key("lg-task"), p, &f.task, i18n.T("legion.taskPlaceholder", "What is the operation? e.g. Ship offline mode for the iOS app"), most).Lines(8, most)
 			if f.pres.entering {
 				in.Focus()
 			}

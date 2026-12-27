@@ -456,10 +456,11 @@ type PluginChannel struct {
 	Plugin  string              `json:"plugin"`
 	Name    string              `json:"name"`
 	Error   string              `json:"error"`
+	Chats   []PluginChannelChat `json:"chats"` // the allowed ones
 	Waiting []PluginChannelChat `json:"waiting"`
 }
 
-// PluginChannelChat is one waiting chat.
+// PluginChannelChat is one chat, allowed or waiting.
 type PluginChannelChat struct {
 	Chat   string `json:"chat"`
 	Name   string `json:"name"`

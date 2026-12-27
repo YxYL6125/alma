@@ -54,6 +54,9 @@ func RefusedParams(modelID string, next providerutils.FetchFunc) providerutils.F
 				return res, nil
 			}
 			less, dropped := dropParams(raw, unsupportedParams(string(text)))
+			if len(dropped) == 0 && refusedOffRe.Match(text) && thinkingOffFields(modelID) != nil {
+				less, dropped = dropParams(raw, thinkingOffParams)
+			}
 			if len(dropped) == 0 {
 				return res, nil
 			}
@@ -73,7 +76,16 @@ var droppableParams = map[string]bool{
 	"store": true, "include": true, "tool_choice": true, "parallel_tool_calls": true,
 	"reasoning_effort": true, "reasoning": true, "reasoning.effort": true, "reasoning.summary": true,
 	"verbosity": true, "text.verbosity": true,
+	"thinking": true, "enable_thinking": true,
 }
+
+// thinkingOffParams are what thinkingoff.go sends for Off. A model that
+// cannot stop thinking refuses the switch in words of its own ("only supports
+// thinking mode"), so an error that speaks of thinking is enough: it thinks,
+// as it did when Off sent nothing, and the message gets through.
+var thinkingOffParams = []string{"thinking", "enable_thinking", "reasoning.effort=none"}
+
+var refusedOffRe = lazyre.New(`(?i)think|reasoning|effort|\bnone\b`)
 
 var (
 	// LiteLLM: does not support parameters: ['a', 'b'] (a dict in old versions).
@@ -118,7 +130,8 @@ func unsupportedParams(text string) []string {
 
 // dropParams takes the named fields out of a JSON body: the new body and
 // the names that were in it. A tool_choice that asks for more than "auto"
-// (which is what leaving it out means) stays.
+// (which is what leaving it out means) stays, and so does a thinking switch
+// that is not off. "a.b=v" names the field only while it is v.
 func dropParams(raw []byte, names []string) ([]byte, []string) {
 	if len(names) == 0 {
 		return raw, nil
@@ -130,8 +143,10 @@ func dropParams(raw []byte, names []string) ([]byte, []string) {
 	}
 	var dropped []string
 	for _, n := range names {
-		at, field := o, n
-		if parent, child, nested := strings.Cut(n, "."); nested {
+		path, only, _ := strings.Cut(n, "=")
+		at, field := o, path
+		parent, child, nested := strings.Cut(path, ".")
+		if nested {
 			if at, ok = jsonx.AsObject(o.Val(parent)); !ok {
 				continue
 			}
@@ -139,16 +154,33 @@ func dropParams(raw []byte, names []string) ([]byte, []string) {
 		} else if n == "reasoning_effort" && !o.Has(n) {
 			field = "reasoning" // the Responses API's name for it
 		}
-		if !at.Has(field) || (field == "tool_choice" && at.Val(field) != "auto") {
+		if !at.Has(field) || (field == "tool_choice" && at.Val(field) != "auto") || !thinkingSwitchOff(field, at.Val(field)) ||
+			(only != "" && at.Val(field) != only) {
 			continue
 		}
 		at.Delete(field)
+		if nested && at.Len() == 0 {
+			o.Delete(parent)
+		}
 		dropped = append(dropped, n)
 	}
 	if len(dropped) == 0 {
 		return raw, nil
 	}
 	return jsonx.Marshal(o), dropped
+}
+
+// thinkingSwitchOff: a thinking switch goes only when it says off; one that
+// turns thinking on is what the user picked. Other fields always pass.
+func thinkingSwitchOff(field string, v any) bool {
+	switch field {
+	case "thinking":
+		o, ok := jsonx.AsObject(v)
+		return ok && o.Val("type") == "disabled"
+	case "enable_thinking":
+		return v == false
+	}
+	return true
 }
 
 var (

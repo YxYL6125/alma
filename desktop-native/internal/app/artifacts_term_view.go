@@ -167,7 +167,7 @@ func (a *App) artTermMetrics(st *artTermState) *artTermMetrics {
 	if v, ok := a.artTermSetting("fontSize").(float64); ok && v > 0 {
 		size = float32(v)
 	}
-	key := fam + "|" + strconv.FormatFloat(float64(size), 'f', 2, 32)
+	key := fam + "|" + strconv.FormatFloat(float64(size), 'f', 2, 32) + "|" + hdtFontGen()
 	m := &st.metrics
 	if m.key == key {
 		return m

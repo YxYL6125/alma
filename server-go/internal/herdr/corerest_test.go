@@ -357,6 +357,17 @@ func TestSweepRestsSleepingShells(t *testing.T) {
 	if got := strings.Join(read, ","); got != "hc:t2" {
 		t.Fatalf("second sweep read the files of %s", got)
 	}
+	// Nor for that one while its own transcript says enough.
+	read = nil
+	w.UsedWithin = func(p *jsonx.Object, idle float64) bool {
+		id, _ := p.Val("pane_id").(string)
+		at, ok := lastActive[id]
+		return ok && clock-at < idle
+	}
+	w.Sweep()
+	if len(rested)+len(read) != 0 {
+		t.Fatalf("rested %v, read the files of %v", rested, read)
+	}
 	clock += 6 * 60_000
 	w.Sweep()
 	// t2 is idle long enough now, t3 not yet; the others wait for the recheck.

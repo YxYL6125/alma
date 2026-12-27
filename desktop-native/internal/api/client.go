@@ -514,6 +514,16 @@ type ThreadSearchResult struct {
 	Thread
 	MatchCount int       `json:"matchCount"`
 	Messages   []Message `json:"messages"`
+
+	// Hits are up to five of the matched messages, best first; empty for a
+	// thread found by its title alone.
+	Hits []ThreadSearchHit `json:"hits"`
+}
+
+// ThreadSearchHit is one matched message and the words around the match.
+type ThreadSearchHit struct {
+	MessageID string `json:"messageId"`
+	Snippet   string `json:"snippet"`
 }
 
 // SearchThreads is chatApiClient.searchThreads: the threads whose
@@ -524,7 +534,7 @@ func (c *Client) SearchThreads(ctx context.Context, q string) ([]ThreadSearchRes
 		return nil, nil
 	}
 	var out []ThreadSearchResult
-	return out, c.do(ctx, http.MethodGet, "/api/search/threads?q="+url.QueryEscape(q), nil, &out)
+	return out, c.do(ctx, http.MethodGet, "/api/search/threads?hits=5&q="+url.QueryEscape(q), nil, &out)
 }
 
 // FsEntry is a folder GET /api/fs/browse lists.

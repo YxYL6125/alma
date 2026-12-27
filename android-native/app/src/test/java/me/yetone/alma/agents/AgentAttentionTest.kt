@@ -40,6 +40,19 @@ class AgentAttentionTest {
         assertEquals(listOf("t3", "t4"), settled.map { it.id })
     }
 
+    /** The one pass split makes says the same of every tab as asking for each. */
+    @Test fun splitAgreesWithIsWorking() {
+        val statuses = listOf("working", "blocked", "idle", "done")
+        val snap = snapshot((0 until 60).map { S("t$it", if (it % 2 == 0) "w1" else "w2", if (it % 5 == 0) null else "claude", statuses[it % 4]) })
+        val under = mapOf("t4" to "t2", "t8" to "t3", "t9" to "t3")
+        val leads = setOf("pt1", "pt6", "pt7") // one of them blocked
+        val (working, settled) = AgentAttention.split(snap, snap.workspaces, AgentSort.Herdr, emptyList(), null, emptySet(), under, leads)
+        assertEquals(snap.tabs.map { it.id }.toSet() - under.keys, (working + settled).map { it.id }.toSet())
+        for (t in working) assertEquals(t.id, true, AgentAttention.isWorking(t, snap, under, leads))
+        for (t in settled) assertEquals(t.id, false, AgentAttention.isWorking(t, snap, under, leads))
+        assertEquals(listOf("t2", "t3", "t6", "t7"), working.map { it.id }.filter { it in setOf("t2", "t3", "t6", "t7", "t1") }.sorted())
+    }
+
     @Test fun theOpenTabStaysWhereItWasOpened() {
         val snap = snapshot(listOf(S("t2", "w1", "codex", "done"), S("t3", "w1", "claude", "working")))
         val a = AgentAttention.split(snap, snap.workspaces, AgentSort.Herdr, emptyList(), "t2" to true)

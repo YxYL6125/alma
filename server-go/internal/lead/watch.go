@@ -617,6 +617,10 @@ func (s *Service) deliverReports(ctx context.Context) {
 			s.mu.Unlock()
 			continue
 		}
+		if l.Held { // waits until the user lets it go on
+			s.mu.Unlock()
+			continue
+		}
 		// Several stops close together go in one message.
 		if s.now()-pend.since < coalesceMs && s.anyWorking(l) {
 			s.mu.Unlock()
